@@ -1619,191 +1619,187 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
   }
 
   Widget _buildHorizontalFavoriteCard(FavoriteItem fav, int index, Color themeColor) {
-    return RepaintBoundary(
-      child: TvFocusableCard(
-        onTap: () => _playSecretItem(id: fav.id, title: fav.title, poster: fav.poster),
-        onLongPress: () => _openSecretItemMenu(id: fav.id, title: fav.title, poster: fav.poster),
-        focusBorderColor: const Color(0xFFE11D48),
-        borderRadius: BorderRadius.circular(8),
-        scale: 1.05,
-        child: Container(
-          width: 120,
-          decoration: BoxDecoration(
-            color: const Color(0xFF1E293B),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Colors.white.withOpacity(0.08)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ClipRRect(
-                      borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                      child: fav.poster.isNotEmpty
-                          ? CachedNetworkImage(
-                              imageUrl: fav.poster,
-                              fit: BoxFit.cover,
-                              memCacheWidth: 160,
-                              memCacheHeight: 220,
-                              errorWidget: (_, __, ___) => Container(
-                                color: const Color(0xFF334155),
-                                child: const Icon(Icons.movie_outlined, color: Colors.white30, size: 28),
-                              ),
-                            )
-                          : Container(color: const Color(0xFF334155)),
-                    ),
-                    Positioned(
-                      top: 6,
-                      right: 6,
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFE11D48),
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFFE11D48).withOpacity(0.5),
-                              blurRadius: 6,
+    return TvFocusableCard(
+      onTap: () => _playSecretItem(id: fav.id, title: fav.title, poster: fav.poster),
+      onLongPress: () => _openSecretItemMenu(id: fav.id, title: fav.title, poster: fav.poster),
+      focusBorderColor: const Color(0xFFE11D48),
+      borderRadius: BorderRadius.circular(8),
+      scale: 1.05,
+      child: Container(
+        width: 120,
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Colors.white.withOpacity(0.08)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ClipRRect(
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                    child: fav.poster.isNotEmpty
+                        ? CachedNetworkImage(
+                            imageUrl: fav.poster,
+                            fit: BoxFit.cover,
+                            memCacheWidth: 160,
+                            memCacheHeight: 220,
+                            errorWidget: (_, __, ___) => Container(
+                              color: const Color(0xFF334155),
+                              child: const Icon(Icons.movie_outlined, color: Colors.white30, size: 28),
                             ),
-                          ],
-                        ),
-                        child: const Icon(Icons.favorite, color: Colors.white, size: 12),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
-                child: Text(
-                  fav.title,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
+                          )
+                        : Container(color: const Color(0xFF334155)),
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE11D48),
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFFE11D48).withOpacity(0.5),
+                            blurRadius: 6,
+                          ),
+                        ],
+                      ),
+                      child: const Icon(Icons.favorite, color: Colors.white, size: 12),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+              child: Text(
+                fav.title,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
   Widget _buildHorizontalRecentCard(WatchHistoryItem item, int index, Color themeColor) {
-    return RepaintBoundary(
-      child: TvFocusableCard(
-        onTap: () => _playSecretItem(
-          id: item.id,
-          title: item.title,
-          poster: item.poster,
-          positionMs: item.positionMs,
-          streamUrl: item.streamUrl,
+    return TvFocusableCard(
+      onTap: () => _playSecretItem(
+        id: item.id,
+        title: item.title,
+        poster: item.poster,
+        positionMs: item.positionMs,
+        streamUrl: item.streamUrl,
+      ),
+      onLongPress: () => _openSecretItemMenu(
+        id: item.id,
+        title: item.title,
+        poster: item.poster,
+        positionMs: item.positionMs,
+        streamUrl: item.streamUrl,
+      ),
+      focusBorderColor: const Color(0xFF38BDF8),
+      borderRadius: BorderRadius.circular(8),
+      scale: 1.05,
+      child: Container(
+        width: 190,
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Colors.white.withOpacity(0.08)),
         ),
-        onLongPress: () => _openSecretItemMenu(
-          id: item.id,
-          title: item.title,
-          poster: item.poster,
-          positionMs: item.positionMs,
-          streamUrl: item.streamUrl,
-        ),
-        focusBorderColor: const Color(0xFF38BDF8),
-        borderRadius: BorderRadius.circular(8),
-        scale: 1.05,
-        child: Container(
-          width: 190,
-          decoration: BoxDecoration(
-            color: const Color(0xFF1E293B),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Colors.white.withOpacity(0.08)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ClipRRect(
-                      borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                      child: item.poster.isNotEmpty
-                          ? CachedNetworkImage(
-                              imageUrl: item.poster,
-                              fit: BoxFit.cover,
-                              memCacheWidth: 220,
-                              memCacheHeight: 130,
-                              errorWidget: (_, __, ___) => Container(
-                                color: const Color(0xFF334155),
-                                child: const Icon(Icons.movie_outlined, color: Colors.white30, size: 28),
-                              ),
-                            )
-                          : Container(color: const Color(0xFF334155)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ClipRRect(
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                    child: item.poster.isNotEmpty
+                        ? CachedNetworkImage(
+                            imageUrl: item.poster,
+                            fit: BoxFit.cover,
+                            memCacheWidth: 220,
+                            memCacheHeight: 130,
+                            errorWidget: (_, __, ___) => Container(
+                              color: const Color(0xFF334155),
+                              child: const Icon(Icons.movie_outlined, color: Colors.white30, size: 28),
+                            ),
+                          )
+                        : Container(color: const Color(0xFF334155)),
+                  ),
+                  Center(
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.65),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
                     ),
-                    Center(
+                  ),
+                  if (item.progressPercent > 0.0)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 3.5,
                       child: Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.65),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
-                      ),
-                    ),
-                    if (item.progressPercent > 0.0)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: 3.5,
-                        child: Container(
-                          color: Colors.black45,
-                          child: FractionallySizedBox(
-                            alignment: Alignment.centerLeft,
-                            widthFactor: item.progressPercent,
-                            child: Container(color: const Color(0xFFE50914)),
-                          ),
+                        color: Colors.black45,
+                        child: FractionallySizedBox(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: item.progressPercent,
+                          child: Container(color: const Color(0xFFE50914)),
                         ),
                       ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(6),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      item.formattedPosition.isNotEmpty && item.formattedDuration.isNotEmpty
-                          ? '${item.formattedPosition} / ${item.formattedDuration}'
-                          : 'Đã xem gần đây',
-                      style: const TextStyle(
-                        color: Color(0xFF38BDF8),
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
+                ],
               ),
-            ],
-          ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.title,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item.formattedPosition.isNotEmpty && item.formattedDuration.isNotEmpty
+                        ? '${item.formattedPosition} / ${item.formattedDuration}'
+                        : 'Đã xem gần đây',
+                    style: const TextStyle(
+                      color: Color(0xFF38BDF8),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1814,105 +1810,103 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
     final historyId = isDirectCloudId ? fav.id : (fav.id.startsWith('movie:') ? fav.id : 'movie:${fav.id}');
     final saved = WatchHistoryService.instance.getProgress(historyId);
 
-    return RepaintBoundary(
-      child: TvFocusableCard(
-        onTap: () => _playSecretItem(id: fav.id, title: fav.title, poster: fav.poster),
-        onLongPress: () => _openSecretItemMenu(id: fav.id, title: fav.title, poster: fav.poster),
-        focusBorderColor: const Color(0xFFE11D48),
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF1E293B),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ClipRRect(
-                      borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
-                      child: fav.poster.isNotEmpty
-                          ? CachedNetworkImage(
-                              imageUrl: fav.poster,
-                              fit: BoxFit.cover,
-                              memCacheWidth: 320,
-                              memCacheHeight: 190,
-                              errorWidget: (_, __, ___) => Container(
-                                color: const Color(0xFF334155),
-                                child: const Icon(Icons.movie_outlined, color: Colors.white30, size: 36),
-                              ),
-                            )
-                          : Container(color: const Color(0xFF334155)),
+    return TvFocusableCard(
+      onTap: () => _playSecretItem(id: fav.id, title: fav.title, poster: fav.poster),
+      onLongPress: () => _openSecretItemMenu(id: fav.id, title: fav.title, poster: fav.poster),
+      focusBorderColor: const Color(0xFFE11D48),
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ClipRRect(
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+                    child: fav.poster.isNotEmpty
+                        ? CachedNetworkImage(
+                            imageUrl: fav.poster,
+                            fit: BoxFit.cover,
+                            memCacheWidth: 320,
+                            memCacheHeight: 190,
+                            errorWidget: (_, __, ___) => Container(
+                              color: const Color(0xFF334155),
+                              child: const Icon(Icons.movie_outlined, color: Colors.white30, size: 36),
+                            ),
+                          )
+                        : Container(color: const Color(0xFF334155)),
+                  ),
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Container(
+                      padding: const EdgeInsets.all(5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE11D48),
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFFE11D48).withOpacity(0.5),
+                            blurRadius: 8,
+                          ),
+                        ],
+                      ),
+                      child: const Icon(Icons.favorite, color: Colors.white, size: 14),
                     ),
+                  ),
+                  if (saved != null)
                     Positioned(
                       top: 8,
-                      right: 8,
+                      left: 8,
                       child: Container(
-                        padding: const EdgeInsets.all(5),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE11D48),
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFFE11D48).withOpacity(0.5),
-                              blurRadius: 8,
-                            ),
+                          color: Colors.black.withOpacity(0.75),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFF38BDF8).withOpacity(0.5), width: 0.8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.access_time_rounded, color: Color(0xFF38BDF8), size: 11),
+                            if (saved.isInProgress) ...[
+                              const SizedBox(width: 4),
+                              Text(
+                                '${(saved.progressPercent * 100).toInt()}%',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
-                        child: const Icon(Icons.favorite, color: Colors.white, size: 14),
                       ),
                     ),
-                    if (saved != null)
-                      Positioned(
-                        top: 8,
-                        left: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withOpacity(0.75),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: const Color(0xFF38BDF8).withOpacity(0.5), width: 0.8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.access_time_rounded, color: Color(0xFF38BDF8), size: 11),
-                              if (saved.isInProgress) ...[
-                                const SizedBox(width: 4),
-                                Text(
-                                  '${(saved.progressPercent * 100).toInt()}%',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                ],
               ),
-              Padding(
-                padding: const EdgeInsets.all(8),
-                child: Text(
-                  fav.title,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+            ),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Text(
+                fav.title,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
                 ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

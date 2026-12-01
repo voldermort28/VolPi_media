@@ -1,6 +1,4 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../api/api_service.dart';
 import '../../models/anime_model.dart';
@@ -572,11 +570,10 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
     return RefreshIndicator(
       onRefresh: () => _loadData(forceRefresh: true),
       color: const Color(0xFFE50914),
-      child: SingleChildScrollView(
+      child: ListView(
         controller: _scrollController,
+        cacheExtent: 300,
         physics: const AlwaysScrollableScrollPhysics(),
-        child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SizedBox(height: 18),
 
@@ -597,14 +594,14 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
           // 3. LIVE NOW MATCHES (🔴 ĐANG THI ĐẤU TRỰC TIẾP)
           if (hasLive) ...[
             _buildSectionTitle('🔴 ĐANG THI ĐẤU TRỰC TIẾP', onSeeAll: () => widget.onNavigateTab?.call(1)),
-            _buildMatchesRow(_liveMatches, firstNode: _firstLiveFocusNode),
+            _buildMatchesRow(_liveMatches.take(15).toList(), firstNode: _firstLiveFocusNode),
             const SizedBox(height: 20),
           ],
 
           // 4. VIETNAM FOOTBALL (🇻🇳 BÓNG ĐÁ VIỆT NAM & V-LEAGUE)
           if (hasVietnam) ...[
             _buildSectionTitle('🇻🇳 BÓNG ĐÁ VIỆT NAM & V-LEAGUE', onSeeAll: () => widget.onNavigateTab?.call(1)),
-            _buildMatchesRow(_vietnamMatches, firstNode: _firstVietnamFocusNode),
+            _buildMatchesRow(_vietnamMatches.take(15).toList(), firstNode: _firstVietnamFocusNode),
             const SizedBox(height: 20),
           ] else ...[
             _buildSectionTitle('🇻🇳 BÓNG ĐÁ VIỆT NAM & V-LEAGUE', onSeeAll: () => widget.onNavigateTab?.call(1)),
@@ -615,7 +612,7 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
           // 5. SPOTLIGHT MATCHES (⭐ TRẬN CẦU TÂM ĐIỂM & GIẢI ĐẤU HÀNG ĐẦU)
           if (hasMajor) ...[
             _buildSectionTitle('⭐ TRẬN CẦU TÂM ĐIỂM & GIẢI HÀNG ĐẦU', onSeeAll: () => widget.onNavigateTab?.call(1)),
-            _buildMatchesRow(_majorMatches, firstNode: _firstMajorFocusNode),
+            _buildMatchesRow(_majorMatches.take(15).toList(), firstNode: _firstMajorFocusNode),
             const SizedBox(height: 20),
           ],
 
@@ -626,7 +623,6 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
             const SizedBox(height: 32),
           ],
         ],
-      ),
       ),
     );
   }
@@ -734,120 +730,118 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
       height: 140,
       itemCount: _continueWatching.length,
       itemBuilder: (context, idx) {
-          final item = _continueWatching[idx];
-          return RepaintBoundary(
-            child: TvFocusableCard(
-              focusNode: idx == 0 ? _firstContinueFocusNode : null,
-              onTap: () => _playContinueWatchingAtIndex(idx),
-              onLongPress: () => _openContinueWatchingMenu(item),
-              onSecondaryTap: () => _openContinueWatchingMenu(item),
+        final item = _continueWatching[idx];
+        return TvFocusableCard(
+          focusNode: idx == 0 ? _firstContinueFocusNode : null,
+          onTap: () => _playContinueWatchingAtIndex(idx),
+          onLongPress: () => _openContinueWatchingMenu(item),
+          onSecondaryTap: () => _openContinueWatchingMenu(item),
+          borderRadius: BorderRadius.circular(6),
+          scale: 1.05,
+          focusBorderColor: Colors.white,
+          child: Container(
+            width: 200,
+            decoration: BoxDecoration(
+              color: const Color(0xFF181818),
               borderRadius: BorderRadius.circular(6),
-              scale: 1.05,
-              focusBorderColor: Colors.white,
-              child: Container(
-                width: 200,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF181818),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.white.withOpacity(0.06)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Thumbnail 16:9
-                    Expanded(
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (item.poster.isNotEmpty)
-                            CachedNetworkImage(
-                              imageUrl: item.poster,
-                              fit: BoxFit.cover,
-                              memCacheWidth: 200,
-                              memCacheHeight: 120,
-                              errorWidget: (_, __, ___) => Container(
-                                color: const Color(0xFF262626),
-                                child: const Icon(Icons.movie_rounded, color: Colors.white30),
-                              ),
-                            )
-                          else
-                            Container(color: const Color(0xFF262626)),
-
-                          // Episode Badge (Chỉ hiển thị nếu episode > 0)
-                          if (item.episode > 0)
-                            Positioned(
-                              top: 6,
-                              left: 6,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withOpacity(0.8),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  'TẬP ${item.episode}',
-                                  style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                            ),
-
-                          // Center Play Icon
-                          Center(
-                            child: Container(
-                              padding: const EdgeInsets.all(6),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withOpacity(0.6),
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20),
-                            ),
-                          ),
-
-                          // Netflix Red Progress Bar
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            height: 3.5,
-                            child: Container(
-                              color: const Color(0xFF333333),
-                              child: FractionallySizedBox(
-                                alignment: Alignment.centerLeft,
-                                widthFactor: item.progressPercent.clamp(0.0, 1.0),
-                                child: Container(color: const Color(0xFFE50914)),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // Info
-                    Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.title,
-                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '${item.formattedPosition} / ${item.formattedDuration}',
-                            style: const TextStyle(color: Color(0xFFE50914), fontSize: 10, fontWeight: FontWeight.w600),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              border: Border.all(color: Colors.white.withOpacity(0.06)),
             ),
-          );
-        },
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Thumbnail 16:9
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (item.poster.isNotEmpty)
+                        CachedNetworkImage(
+                          imageUrl: item.poster,
+                          fit: BoxFit.cover,
+                          memCacheWidth: 200,
+                          memCacheHeight: 120,
+                          errorWidget: (_, __, ___) => Container(
+                            color: const Color(0xFF262626),
+                            child: const Icon(Icons.movie_rounded, color: Colors.white30),
+                          ),
+                        )
+                      else
+                        Container(color: const Color(0xFF262626)),
+
+                      // Episode Badge (Chỉ hiển thị nếu episode > 0)
+                      if (item.episode > 0)
+                        Positioned(
+                          top: 6,
+                          left: 6,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacity(0.8),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              'TẬP ${item.episode}',
+                              style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+
+                      // Center Play Icon
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.6),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20),
+                        ),
+                      ),
+
+                      // Netflix Red Progress Bar
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 3.5,
+                        child: Container(
+                          color: const Color(0xFF333333),
+                          child: FractionallySizedBox(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: item.progressPercent.clamp(0.0, 1.0),
+                            child: Container(color: const Color(0xFFE50914)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Info
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.title,
+                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${item.formattedPosition} / ${item.formattedDuration}',
+                        style: const TextStyle(color: Color(0xFFE50914), fontSize: 10, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -860,72 +854,70 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
       itemCount: _favorites.length,
       itemBuilder: (context, idx) {
         final item = _favorites[idx];
-        return RepaintBoundary(
-          child: TvFocusableCard(
-            focusNode: idx == 0 ? _firstFavoritesFocusNode : null,
-            onTap: () => _onFavoriteItemTap(item),
-            onLongPress: () => _openFavoritesMenu(item),
-            onSecondaryTap: () => _openFavoritesMenu(item),
-            borderRadius: BorderRadius.circular(6),
-            scale: 1.05,
-            focusBorderColor: Colors.white,
-            child: Container(
-              width: 120,
-              decoration: BoxDecoration(
-                color: const Color(0xFF181818),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Colors.white.withOpacity(0.06)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (item.poster.isNotEmpty)
-                          CachedNetworkImage(
-                            imageUrl: item.poster,
-                            fit: BoxFit.cover,
-                            memCacheWidth: 150,
-                            memCacheHeight: 220,
-                            errorWidget: (_, __, ___) => Container(
-                              color: const Color(0xFF262626),
-                              child: const Icon(Icons.favorite_rounded, color: Colors.white30),
-                            ),
-                          )
-                        else
-                          Container(color: const Color(0xFF262626)),
-                        Positioned(
-                          top: 6,
-                          right: 6,
-                          child: Container(
-                            padding: const EdgeInsets.all(4),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.7),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.favorite, color: Colors.redAccent, size: 14),
+        return TvFocusableCard(
+          focusNode: idx == 0 ? _firstFavoritesFocusNode : null,
+          onTap: () => _onFavoriteItemTap(item),
+          onLongPress: () => _openFavoritesMenu(item),
+          onSecondaryTap: () => _openFavoritesMenu(item),
+          borderRadius: BorderRadius.circular(6),
+          scale: 1.05,
+          focusBorderColor: Colors.white,
+          child: Container(
+            width: 120,
+            decoration: BoxDecoration(
+              color: const Color(0xFF181818),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: Colors.white.withOpacity(0.06)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (item.poster.isNotEmpty)
+                        CachedNetworkImage(
+                          imageUrl: item.poster,
+                          fit: BoxFit.cover,
+                          memCacheWidth: 150,
+                          memCacheHeight: 220,
+                          errorWidget: (_, __, ___) => Container(
+                            color: const Color(0xFF262626),
+                            child: const Icon(Icons.favorite_rounded, color: Colors.white30),
                           ),
+                        )
+                      else
+                        Container(color: const Color(0xFF262626)),
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.7),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.favorite, color: Colors.redAccent, size: 14),
                         ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
-                    child: Text(
-                      item.title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                Container(
+                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+                  child: Text(
+                    item.title,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
           ),
         );
@@ -965,119 +957,116 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
       itemCount: matches.length,
       itemBuilder: (context, idx) {
         final match = matches[idx];
-        return RepaintBoundary(
-          child: TvFocusableCard(
-            focusNode: idx == 0 ? firstNode : null,
-            onTap: () => _onMatchSelected(match),
-            borderRadius: BorderRadius.circular(6),
-            scale: 1.05,
-            focusBorderColor: Colors.white,
-            child: Container(
-              width: cardWidth,
-              padding: isMobile
-                  ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
-                  : const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF181818),
-                borderRadius: BorderRadius.circular(6),
-                border: Border(
-                  left: BorderSide(
-                    color: match.isVietnam
-                        ? const Color(0xFFEAB308)
-                        : (match.isMuFavorite
-                            ? const Color(0xFFDC2626)
-                            : (match.isOngoingNow
-                                ? const Color(0xFFE50914)
-                                : (match.isPremierLeagueOrC1 ? const Color(0xFF38BDF8) : Colors.transparent))),
-                    width: 3.5,
-                  ),
-                  top: BorderSide(color: Colors.white.withOpacity(0.06)),
-                  right: BorderSide(color: Colors.white.withOpacity(0.06)),
-                  bottom: BorderSide(color: Colors.white.withOpacity(0.06)),
+        return TvFocusableCard(
+          focusNode: idx == 0 ? firstNode : null,
+          onTap: () => _onMatchSelected(match),
+          borderRadius: BorderRadius.circular(6),
+          scale: 1.05,
+          focusBorderColor: Colors.white,
+          child: Container(
+            width: cardWidth,
+            padding: isMobile
+                ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
+                : const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF181818),
+              border: Border(
+                left: BorderSide(
+                  color: match.isVietnam
+                      ? const Color(0xFFEAB308)
+                      : (match.isMuFavorite
+                          ? const Color(0xFFDC2626)
+                          : (match.isOngoingNow
+                              ? const Color(0xFFE50914)
+                              : (match.isPremierLeagueOrC1 ? const Color(0xFF38BDF8) : Colors.transparent))),
+                  width: 3.5,
                 ),
+                top: BorderSide(color: Colors.white.withOpacity(0.06)),
+                right: BorderSide(color: Colors.white.withOpacity(0.06)),
+                bottom: BorderSide(color: Colors.white.withOpacity(0.06)),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  // Header: League & Status
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          match.league,
-                          style: TextStyle(
-                            color: const Color(0xFFA3A3A3),
-                            fontSize: isMobile ? 10 : 10.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                // Header: League & Status
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        match.league,
+                        style: TextStyle(
+                          color: const Color(0xFFA3A3A3),
+                          fontSize: isMobile ? 10 : 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isMobile ? 5 : 6,
+                        vertical: isMobile ? 1.5 : 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: match.isOngoingNow
+                            ? const Color(0xFFE50914).withOpacity(0.2)
+                            : Colors.white.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        match.isOngoingNow
+                            ? (match.score.isNotEmpty && match.score != 'VS' && match.score != '-'
+                                ? 'LIVE ${match.score}'
+                                : 'LIVE ${match.liveMinuteLabel}')
+                            : match.time,
+                        style: TextStyle(
+                          color: match.isOngoingNow ? const Color(0xFFE50914) : const Color(0xFF38BDF8),
+                          fontSize: isMobile ? 9.5 : 10,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: isMobile ? 5 : 6,
-                          vertical: isMobile ? 1.5 : 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: match.isOngoingNow
-                              ? const Color(0xFFE50914).withOpacity(0.2)
-                              : Colors.white.withOpacity(0.08),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          match.isOngoingNow
-                              ? (match.score.isNotEmpty && match.score != 'VS' && match.score != '-'
-                                  ? 'LIVE ${match.score}'
-                                  : 'LIVE ${match.liveMinuteLabel}')
-                              : match.time,
-                          style: TextStyle(
-                            color: match.isOngoingNow ? const Color(0xFFE50914) : const Color(0xFF38BDF8),
-                            fontSize: isMobile ? 9.5 : 10,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
+                ),
 
-                  // Teams
-                  Column(
-                    children: [
-                      _buildTeamRow(match.homeTeam, match.homeLogo, isMobile: isMobile),
-                      SizedBox(height: isMobile ? 3 : 6),
-                      _buildTeamRow(match.awayTeam, match.awayLogo, isMobile: isMobile),
-                    ],
-                  ),
+                // Teams
+                Column(
+                  children: [
+                    _buildTeamRow(match.homeTeam, match.homeLogo, isMobile: isMobile),
+                    SizedBox(height: isMobile ? 3 : 6),
+                    _buildTeamRow(match.awayTeam, match.awayLogo, isMobile: isMobile),
+                  ],
+                ),
 
-                  // Footer
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          match.isOngoingNow ? '🔴 Đang trực tiếp' : 'Full HD • BLV Tiếng Việt',
-                          style: TextStyle(
-                            color: match.isOngoingNow ? const Color(0xFFE50914) : const Color(0xFF737373),
-                            fontSize: isMobile ? 9.5 : 10,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                // Footer
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        match.isOngoingNow ? '🔴 Đang trực tiếp' : 'Full HD • BLV Tiếng Việt',
+                        style: TextStyle(
+                          color: match.isOngoingNow ? const Color(0xFFE50914) : const Color(0xFF737373),
+                          fontSize: isMobile ? 9.5 : 10,
+                          fontWeight: FontWeight.w600,
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      Icon(
-                        Icons.play_circle_fill_rounded,
-                        color: Colors.white70,
-                        size: isMobile ? 14 : 16,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+                    ),
+                    Icon(
+                      Icons.play_circle_fill_rounded,
+                      color: Colors.white70,
+                      size: isMobile ? 14 : 16,
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         );

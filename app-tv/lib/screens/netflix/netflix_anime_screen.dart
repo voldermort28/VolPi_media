@@ -9,7 +9,6 @@ import '../../models/favorite_item_model.dart';
 import '../../models/watch_history_model.dart';
 import '../../player/video_player_screen.dart';
 import '../../services/favorites_service.dart';
-import '../../services/sync_service.dart';
 import '../../services/watch_history_service.dart';
 import '../../widgets/loading_dialog_helper.dart';
 import '../../widgets/movie_action_dialog.dart';
@@ -825,7 +824,7 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
                 imageUrl: bgUrl,
                 fit: BoxFit.cover,
                 alignment: Alignment.topCenter,
-                memCacheWidth: 1080,
+                memCacheWidth: 720,
                 errorWidget: (_, __, ___) => const SizedBox(),
               ),
             ),
@@ -1142,136 +1141,134 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 28),
       itemBuilder: (context, idx) {
         final item = _continueWatching[idx];
-        return RepaintBoundary(
-          child: TvFocusableCard(
-            onTap: () => _playContinueWatchingAtIndex(idx),
-            onLongPress: () => _openContinueWatchingMenu(item),
-            borderRadius: BorderRadius.circular(8),
-            scale: 1.05,
-            focusBorderColor: Colors.white,
-            child: Container(
-              width: 220,
-              decoration: BoxDecoration(
-                color: const Color(0xFF161616),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.white.withOpacity(0.08)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // 16:9 Thumbnail
-                  Expanded(
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        ClipRRect(
-                          borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                          child: CachedNetworkImage(
-                            imageUrl: item.poster,
-                            fit: BoxFit.cover,
-                            memCacheWidth: 440,
-                            placeholder: (_, __) => Container(color: const Color(0xFF202020)),
-                            errorWidget: (_, __, ___) => Container(
-                              color: const Color(0xFF202020),
-                              child: const Icon(Icons.movie_rounded, color: Colors.white24, size: 28),
-                            ),
+        return TvFocusableCard(
+          onTap: () => _playContinueWatchingAtIndex(idx),
+          onLongPress: () => _openContinueWatchingMenu(item),
+          borderRadius: BorderRadius.circular(8),
+          scale: 1.05,
+          focusBorderColor: Colors.white,
+          child: Container(
+            width: 220,
+            decoration: BoxDecoration(
+              color: const Color(0xFF161616),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.white.withOpacity(0.08)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 16:9 Thumbnail
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                        child: CachedNetworkImage(
+                          imageUrl: item.poster,
+                          fit: BoxFit.cover,
+                          memCacheWidth: 440,
+                          placeholder: (_, __) => Container(color: const Color(0xFF202020)),
+                          errorWidget: (_, __, ___) => Container(
+                            color: const Color(0xFF202020),
+                            child: const Icon(Icons.movie_rounded, color: Colors.white24, size: 28),
                           ),
                         ),
+                      ),
 
-                        // Vignette
-                        Container(
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: [Colors.transparent, Color(0x99000000)],
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                            ),
+                      // Vignette
+                      Container(
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [Colors.transparent, Color(0x99000000)],
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
                           ),
                         ),
+                      ),
 
-                        // Episode Badge
-                        if (item.episode > 0)
-                          Positioned(
-                            top: 6,
-                            left: 6,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFE50914),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                'TẬP ${item.episode}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
-
-                        // Center Play Icon
-                        Center(
-                          child: Container(
-                            padding: const EdgeInsets.all(7),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.65),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
-                          ),
-                        ),
-
-                        // Red Progress Bar
+                      // Episode Badge
+                      if (item.episode > 0)
                         Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          height: 3.5,
+                          top: 6,
+                          left: 6,
                           child: Container(
-                            color: const Color(0xFF333333),
-                            child: FractionallySizedBox(
-                              alignment: Alignment.centerLeft,
-                              widthFactor: item.progressPercent.clamp(0.0, 1.0),
-                              child: Container(color: const Color(0xFFE50914)),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFE50914),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              'TẬP ${item.episode}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
 
-                  // Title & Duration
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.title,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
+                      // Center Play Icon
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.all(7),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.65),
+                            shape: BoxShape.circle,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${item.formattedPosition} / ${item.formattedDuration}',
-                          style: const TextStyle(
-                            color: Color(0xFFE50914),
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
+                      ),
+
+                      // Red Progress Bar
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 3.5,
+                        child: Container(
+                          color: const Color(0xFF333333),
+                          child: FractionallySizedBox(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: item.progressPercent.clamp(0.0, 1.0),
+                            child: Container(color: const Color(0xFFE50914)),
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+
+                // Title & Duration
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${item.formattedPosition} / ${item.formattedDuration}',
+                        style: const TextStyle(
+                          color: Color(0xFFE50914),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         );
@@ -1290,100 +1287,98 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 28),
       itemBuilder: (context, idx) {
         final anime = items[idx];
-        return RepaintBoundary(
-          child: TvFocusableCard(
-            onTap: () => _openDetailWithPlaylist(items, idx),
-            onLongPress: () => _openAnimeCardMenu(anime),
-            borderRadius: BorderRadius.circular(8),
-            scale: 1.06,
-            focusBorderColor: Colors.white,
-            child: SizedBox(
-              width: 130,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Vertical Poster 2:3
-                  Container(
-                    height: 185,
-                    width: 130,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1A1A1A),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.white.withOpacity(0.06)),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.35),
-                          blurRadius: 6,
-                          offset: const Offset(0, 3),
-                        ),
-                      ],
-                    ),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(7),
-                          child: CachedNetworkImage(
-                            imageUrl: anime.poster,
-                            fit: BoxFit.cover,
-                            memCacheWidth: 260,
-                            memCacheHeight: 390,
-                            placeholder: (_, __) => Container(
-                              color: const Color(0xFF1E1E1E),
-                              child: const Center(
-                                child: Icon(Icons.auto_awesome, color: Colors.white10, size: 24),
-                              ),
-                            ),
-                            errorWidget: (_, __, ___) => Container(
-                              color: const Color(0xFF1E1E1E),
-                              child: const Center(
-                                child: Icon(Icons.broken_image_rounded, color: Colors.white24, size: 24),
-                              ),
-                            ),
-                          ),
-                        ),
-
-                        // Bottom subtle shadow inside poster
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          height: 50,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(7)),
-                              gradient: LinearGradient(
-                                colors: [Colors.transparent, Colors.black.withOpacity(0.65)],
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 6),
-
-                  // Title below poster
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: Text(
-                      anime.name,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.2,
-                        height: 1.25,
+        return TvFocusableCard(
+          onTap: () => _openDetailWithPlaylist(items, idx),
+          onLongPress: () => _openAnimeCardMenu(anime),
+          borderRadius: BorderRadius.circular(8),
+          scale: 1.06,
+          focusBorderColor: Colors.white,
+          child: SizedBox(
+            width: 130,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Vertical Poster 2:3
+                Container(
+                  height: 185,
+                  width: 130,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1A1A1A),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.white.withOpacity(0.06)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.35),
+                        blurRadius: 6,
+                        offset: const Offset(0, 3),
                       ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: CachedNetworkImage(
+                          imageUrl: anime.poster,
+                          fit: BoxFit.cover,
+                          memCacheWidth: 260,
+                          memCacheHeight: 390,
+                          placeholder: (_, __) => Container(
+                            color: const Color(0xFF1E1E1E),
+                            child: const Center(
+                              child: Icon(Icons.auto_awesome, color: Colors.white10, size: 24),
+                            ),
+                          ),
+                          errorWidget: (_, __, ___) => Container(
+                            color: const Color(0xFF1E1E1E),
+                            child: const Center(
+                              child: Icon(Icons.broken_image_rounded, color: Colors.white24, size: 24),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                      // Bottom subtle shadow inside poster
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 50,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(7)),
+                            gradient: LinearGradient(
+                              colors: [Colors.transparent, Colors.black.withOpacity(0.65)],
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 6),
+
+                // Title below poster
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Text(
+                    anime.name,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                      height: 1.25,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
           ),
         );

@@ -217,7 +217,12 @@ class _MusicPlayerBottomSheetState extends State<MusicPlayerBottomSheet> with Si
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: artUri != null && artUri.isNotEmpty
-                      ? CachedNetworkImage(imageUrl: artUri, fit: BoxFit.cover)
+                      ? CachedNetworkImage(
+                          imageUrl: artUri,
+                          fit: BoxFit.cover,
+                          memCacheWidth: 360,
+                          memCacheHeight: 360,
+                        )
                       : const Icon(Icons.music_note_rounded, color: Colors.white, size: 48),
                 ),
               ),

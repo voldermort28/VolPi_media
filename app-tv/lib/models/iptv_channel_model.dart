@@ -72,6 +72,72 @@ class IptvChannelModel {
   final bool isFamous;
   final bool isVietnam;
   final bool isHot;
+  final int parsedStartEpochMs;
+  final bool isPremierLeagueOrC1;
+  final bool isExplicitlyFinished;
+
+  // Pre-compiled RegExp & constant lookup tables (compiled once per isolate, zero allocation in sort/getters)
+  static final RegExp _timeMatchRe = RegExp(r'\d{1,2}:\d{2}(\s+\d{1,2}[\/\.-]\d{1,2})?');
+  static final RegExp _leadingDecorRe = RegExp(r'^[\s\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\-–—:]+', unicode: true);
+  static final RegExp _startTimeRe = RegExp(r'(\d{1,2}):(\d{2})(\s*[-/ ]\s*(\d{1,2})[\./-](\d{1,2}))?');
+  static final RegExp _c1Re = RegExp(r'(^|[\s\[(])c1([\s\])]|$)');
+  static final RegExp _muRe = RegExp(r'(^|\s|[\[(])mu(\s|[\])]|$)');
+  static final RegExp _argBrz1Re = RegExp(r'(^|[\s⚽/–—-])(argentina|brazil)([\s/–—-]*(vs|v|\(|$))');
+  static final RegExp _argBrz2Re = RegExp(r'(vs|v)\s*(argentina|brazil)([\s/–—-]|\(|$)');
+  static final RegExp _hhmmRe = RegExp(r'\d{1,2}:\d{2}');
+  static final RegExp _flvExtRe = RegExp(r'\.flv(\?|$)', caseSensitive: false);
+  static final RegExp _domainCdnRe = RegExp(r'domaincdn\.cc/livecdn/channel-?(\d+)\.flv', caseSensitive: false);
+  static final RegExp _pro2CdnRe = RegExp(r'pro2cdnlive\.com/live/channel-?(\d+)\.flv', caseSensitive: false);
+  static final RegExp _flvBracketRe = RegExp(r'\[flv\]', caseSensitive: false);
+  static final RegExp _flvParenRe = RegExp(r'\(flv\)', caseSensitive: false);
+
+  static const List<String> _bigTeams = [
+    'manchester city', 'man city', 'mancity', ' mc ',
+    'liverpool', 'arsenal', 'chelsea', 'tottenham', 'spurs',
+    'aston villa', 'newcastle', 'brighton', 'brentford',
+    'real madrid', 'barcelona', 'barca', 'atletico madrid', 'atletico',
+    'bayern munich', 'bayern', 'dortmund', 'bvb', 'leverkusen', 'bayer leverkusen',
+    'paris saint-germain', 'psg', 'paris sg',
+    'juventus', 'juve', 'inter milan', 'ac milan', 'as roma', ' roma ', 'napoli',
+    'al nassr', 'al-nassr', 'al hilal', 'al-hilal', 'al ittihad', 'al-ittihad',
+    'inter miami', 'benfica', 'porto', 'sporting lisbon', 'sporting cp',
+    'đt anh', 'tuyển anh', 'england',
+    'đt pháp', 'tuyển pháp', 'france',
+    'đt đức', 'tuyển đức', 'germany',
+    'đt ý', 'tuyển ý', 'italy',
+    'đt tây ban nha', 'tuyển tây ban nha', 'spain',
+    'đt bồ đào nha', 'tuyển bồ đào nha', 'portugal',
+    'đt hà lan', 'tuyển hà lan', 'netherlands',
+    'đt bỉ', 'tuyển bỉ', 'belgium',
+    'đt argentina', 'tuyển argentina',
+    'đt brazil', 'tuyển brazil',
+    'đt nhật bản', 'tuyển nhật bản', 'japan',
+    'đt hàn quốc', 'tuyển hàn quốc', 'korea',
+    'đt ai cập', 'tuyển ai cập', 'ai cập', 'egypt',
+    'đt ma rốc', 'tuyển ma rốc', 'ma rốc', 'morocco',
+    'đt nam phi', 'nam phi', 'south africa',
+    'đt senegal', 'senegal',
+    'đt nigeria', 'nigeria',
+    'đt mali', 'mali',
+  ];
+
+  static const List<String> _majorLeagues = [
+    'premier league', 'ngoại hạng anh', 'epl', 'fa cup', 'cúp fa', 'carabao', 'efl cup',
+    'champions league', 'cúp c1', 'uefa champions', 'ucl',
+    'europa league', 'cúp c2', 'uefa europa', 'uel',
+    'conference league', 'cúp c3', 'uefa conference', 'uecl',
+    'siêu cúp châu âu', 'super cup',
+    'la liga', 'vđqg tây ban nha', 'copa del rey', 'cúp nhà vua', 'supercopa',
+    'serie a', 'vđqg ý', 'coppa italia', 'cúp ý', 'supercoppa italiana',
+    'bundesliga', 'vđqg đức', 'dfb-pokal', 'cúp qg đức', 'dfl-supercup',
+    'ligue 1', 'vđqg pháp', 'coupe de france', 'cúp qg pháp',
+    'world cup', 'vòng loại world cup', 'uefa euro', 'vòng loại euro', 'euro 2024', 'euro 2028', 'cúp euro',
+    'nations league', 'copa america', 'asian cup', 'afc champions league', 'cúp c1 châu á', 'cúp c2 châu á',
+    'shopee cup', 'aff cup', 'asean cup', 'sea games', 'olympic',
+    'afcon', 'cúp châu phi', 'african cup', 'can 20', 'can 202',
+    'concacaf', 'gold cup', 'giao hữu quốc tế', 'international friendly',
+    'saudi pro league', 'saudi league', 'mls', 'major league soccer', 'nhà nghề mỹ',
+  ];
 
   const IptvChannelModel({
     required this.id,
@@ -94,33 +160,31 @@ class IptvChannelModel {
     this.isFamous = false,
     this.isVietnam = false,
     this.isHot = false,
+    this.parsedStartEpochMs = 0,
+    this.isPremierLeagueOrC1 = false,
+    this.isExplicitlyFinished = false,
   });
 
   static String extractCleanTitle(String rawName) {
     if (rawName.isEmpty) return '';
-    final timeMatch = RegExp(r'\d{1,2}:\d{2}(\s+\d{1,2}[\/\.-]\d{1,2})?').firstMatch(rawName);
+    final timeMatch = _timeMatchRe.firstMatch(rawName);
     if (timeMatch != null) {
       var after = rawName.substring(timeMatch.end).trim();
-      after = after.replaceFirst(RegExp(r'^[\s\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\-–—:]+', unicode: true), '').trim();
+      after = after.replaceFirst(_leadingDecorRe, '').trim();
       if (after.isNotEmpty) return after;
     }
-    var cleaned = rawName.replaceFirst(RegExp(r'^[\s\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\-–—:]+', unicode: true), '').trim();
+    var cleaned = rawName.replaceFirst(_leadingDecorRe, '').trim();
     return cleaned.isNotEmpty ? cleaned : rawName;
   }
 
   static String extractMatchTime(String rawName) {
-    final timeMatch = RegExp(r'\d{1,2}:\d{2}(\s+\d{1,2}[\/\.-]\d{1,2})?').firstMatch(rawName);
+    final timeMatch = _timeMatchRe.firstMatch(rawName);
     return timeMatch != null ? timeMatch.group(0)! : '';
   }
 
-  String get displayTitle => cleanTitle.isNotEmpty ? cleanTitle : extractCleanTitle(name);
-  String get displayTime => matchTime.isNotEmpty ? matchTime : extractMatchTime(name);
-
-  /// Parses match kickoff time into local DateTime.
-  DateTime? get matchStartTime {
+  static int _computeStartEpochMs(String matchTime, String name, int matchTimestamp) {
     final targetStr = matchTime.isNotEmpty ? matchTime : name;
-    final regex = RegExp(r'(\d{1,2}):(\d{2})(\s*[-/ ]\s*(\d{1,2})[\./-](\d{1,2}))?');
-    final m = regex.firstMatch(targetStr);
+    final m = _startTimeRe.firstMatch(targetStr);
     if (m != null) {
       final hour = int.parse(m.group(1)!);
       final min = int.parse(m.group(2)!);
@@ -133,7 +197,37 @@ class IptvChannelModel {
       }
       int year = now.year;
       if (now.month == 12 && month == 1) year++;
-      return DateTime(year, month, day, hour, min);
+      return DateTime(year, month, day, hour, min).millisecondsSinceEpoch;
+    }
+    return matchTimestamp > 0 ? matchTimestamp : 0;
+  }
+
+  static bool _computeIsPremierLeagueOrC1(String name, String cleanTitle, String group) {
+    final q = ' $name $cleanTitle $group '.toLowerCase();
+    if (q.contains('premier league') ||
+        q.contains('ngoại hạng anh') ||
+        q.contains('epl') ||
+        q.contains('english premier league')) {
+      return true;
+    }
+    if (q.contains('champions league') ||
+        q.contains('cúp c1') ||
+        q.contains('c1 châu âu') ||
+        q.contains('uefa champions') ||
+        q.contains('ucl') ||
+        _c1Re.hasMatch(q)) {
+      return true;
+    }
+    return false;
+  }
+
+  String get displayTitle => cleanTitle.isNotEmpty ? cleanTitle : name;
+  String get displayTime => matchTime;
+
+  /// Parses match kickoff time into local DateTime (O(1) precomputed, zero RegExp in sort).
+  DateTime? get matchStartTime {
+    if (parsedStartEpochMs > 0) {
+      return DateTime.fromMillisecondsSinceEpoch(parsedStartEpochMs);
     }
     if (matchTimestamp > 0) {
       return DateTime.fromMillisecondsSinceEpoch(matchTimestamp);
@@ -143,18 +237,15 @@ class IptvChannelModel {
 
   /// Calculates elapsed minutes since kickoff. Returns null if start time is unknown.
   int? get elapsedMinutes {
-    final start = matchStartTime;
-    if (start == null) return null;
-    return DateTime.now().difference(start).inMinutes;
+    final epoch = parsedStartEpochMs > 0 ? parsedStartEpochMs : matchTimestamp;
+    if (epoch <= 0) return null;
+    return (DateTime.now().millisecondsSinceEpoch - epoch) ~/ 60000;
   }
 
   /// Returns true if the sports match started > 100-115 min ago (already finished / 2 tiếng trước),
   /// or if title explicitly indicates the match has ended ("Hết giờ", "FT", "Kết thúc").
   bool get isFinishedMatch {
-    final lowerName = name.toLowerCase();
-    if (lowerName.contains('hết giờ') || lowerName.contains('ft ') || lowerName.endsWith('ft') || lowerName.contains('kết thúc')) {
-      return true;
-    }
+    if (isExplicitlyFinished) return true;
     if (category != 'FOOTBALL' && category != 'OTHER_SPORTS') return false;
     final elapsed = elapsedMinutes;
     if (elapsed == null) return false;
@@ -178,26 +269,6 @@ class IptvChannelModel {
     if (elapsed <= 60) return "Hiệp 2";
     if (elapsed <= 90) return "Phút $elapsed'";
     return "Phút 90+'";
-  }
-
-  /// Returns true if this IPTV channel/match belongs to Premier League (Ngoại Hạng Anh) or UEFA Champions League (Cúp C1)
-  bool get isPremierLeagueOrC1 {
-    final q = ' $name $cleanTitle $group '.toLowerCase();
-    if (q.contains('premier league') ||
-        q.contains('ngoại hạng anh') ||
-        q.contains('epl') ||
-        q.contains('english premier league')) {
-      return true;
-    }
-    if (q.contains('champions league') ||
-        q.contains('cúp c1') ||
-        q.contains('c1 châu âu') ||
-        q.contains('uefa champions') ||
-        q.contains('ucl') ||
-        RegExp(r'(^|[\s\[(])c1([\s\])]|$)').hasMatch(q)) {
-      return true;
-    }
-    return false;
   }
 
   /// Classifies Football match priority client-side:
@@ -304,77 +375,27 @@ class IptvChannelModel {
         q.contains(' mu ') ||
         q.endsWith(' mu') ||
         q.startsWith('mu ') ||
-        RegExp(r'(^|\s|[\[(])mu(\s|[\])]|$)').hasMatch(q);
+        _muRe.hasMatch(q);
 
     if (isMu) {
       return const FootballPriorityResult(priorityLevel: 1, isFamous: true, isVietnam: false, isHot: true);
     }
 
     // 2a. Big Clubs & Major National Teams (Priority 2)
-    final List<String> bigTeams = [
-      'manchester city', 'man city', 'mancity', ' mc ',
-      'liverpool', 'arsenal', 'chelsea', 'tottenham', 'spurs',
-      'aston villa', 'newcastle', 'brighton', 'brentford',
-      'real madrid', 'barcelona', 'barca', 'atletico madrid', 'atletico',
-      'bayern munich', 'bayern', 'dortmund', 'bvb', 'leverkusen', 'bayer leverkusen',
-      'paris saint-germain', 'psg', 'paris sg',
-      'juventus', 'juve', 'inter milan', 'ac milan', 'as roma', ' roma ', 'napoli',
-      'al nassr', 'al-nassr', 'al hilal', 'al-hilal', 'al ittihad', 'al-ittihad',
-      'inter miami', 'benfica', 'porto', 'sporting lisbon', 'sporting cp',
-      // Major National Teams
-      'đt anh', 'tuyển anh', 'england',
-      'đt pháp', 'tuyển pháp', 'france',
-      'đt đức', 'tuyển đức', 'germany',
-      'đt ý', 'tuyển ý', 'italy',
-      'đt tây ban nha', 'tuyển tây ban nha', 'spain',
-      'đt bồ đào nha', 'tuyển bồ đào nha', 'portugal',
-      'đt hà lan', 'tuyển hà lan', 'netherlands',
-      'đt bỉ', 'tuyển bỉ', 'belgium',
-      'đt argentina', 'tuyển argentina',
-      'đt brazil', 'tuyển brazil',
-      'đt nhật bản', 'tuyển nhật bản', 'japan',
-      'đt hàn quốc', 'tuyển hàn quốc', 'korea',
-      'đt ai cập', 'tuyển ai cập', 'ai cập', 'egypt',
-      'đt ma rốc', 'tuyển ma rốc', 'ma rốc', 'morocco',
-      'đt nam phi', 'nam phi', 'south africa',
-      'đt senegal', 'senegal',
-      'đt nigeria', 'nigeria',
-      'đt mali', 'mali',
-    ];
-
-    for (final t in bigTeams) {
+    for (final t in _bigTeams) {
       if (q.contains(t)) {
         return const FootballPriorityResult(priorityLevel: 2, isFamous: true, isVietnam: false, isHot: true);
       }
     }
 
     // Match Argentina / Brazil as actual playing teams (avoid league names like VĐQG Argentina)
-    final bool isArgentinaOrBrazilPlaying = RegExp(r'(^|[\s⚽/–—-])(argentina|brazil)([\s/–—-]*(vs|v|\(|$))').hasMatch(q) ||
-        RegExp(r'(vs|v)\s*(argentina|brazil)([\s/–—-]|\(|$)').hasMatch(q);
+    final bool isArgentinaOrBrazilPlaying = _argBrz1Re.hasMatch(q) || _argBrz2Re.hasMatch(q);
     if (isArgentinaOrBrazilPlaying) {
       return const FootballPriorityResult(priorityLevel: 2, isFamous: true, isVietnam: false, isHot: true);
     }
 
     // 2b. Major & Famous Worldwide Leagues (Priority 2)
-    final List<String> majorLeagues = [
-      'premier league', 'ngoại hạng anh', 'epl', 'fa cup', 'cúp fa', 'carabao', 'efl cup',
-      'champions league', 'cúp c1', 'uefa champions', 'ucl',
-      'europa league', 'cúp c2', 'uefa europa', 'uel',
-      'conference league', 'cúp c3', 'uefa conference', 'uecl',
-      'siêu cúp châu âu', 'super cup',
-      'la liga', 'vđqg tây ban nha', 'copa del rey', 'cúp nhà vua', 'supercopa',
-      'serie a', 'vđqg ý', 'coppa italia', 'cúp ý', 'supercoppa italiana',
-      'bundesliga', 'vđqg đức', 'dfb-pokal', 'cúp qg đức', 'dfl-supercup',
-      'ligue 1', 'vđqg pháp', 'coupe de france', 'cúp qg pháp',
-      'world cup', 'vòng loại world cup', 'uefa euro', 'vòng loại euro', 'euro 2024', 'euro 2028', 'cúp euro',
-      'nations league', 'copa america', 'asian cup', 'afc champions league', 'cúp c1 châu á', 'cúp c2 châu á',
-      'shopee cup', 'aff cup', 'asean cup', 'sea games', 'olympic',
-      'afcon', 'cúp châu phi', 'african cup', 'can 20', 'can 202',
-      'concacaf', 'gold cup', 'giao hữu quốc tế', 'international friendly',
-      'saudi pro league', 'saudi league', 'mls', 'major league soccer', 'nhà nghề mỹ'
-    ];
-
-    for (final l in majorLeagues) {
+    for (final l in _majorLeagues) {
       if (q.contains(l)) {
         return const FootballPriorityResult(priorityLevel: 2, isFamous: true, isVietnam: false, isHot: true);
       }
@@ -408,7 +429,7 @@ class IptvChannelModel {
     String parsedCategory = rawCat;
     if (parsedCategory.isEmpty || parsedCategory == 'FIXED_TV') {
       final q = '$rawName $rawGroup'.toLowerCase();
-      final hasTimePattern = RegExp(r'\d{1,2}:\d{2}').hasMatch(rawName);
+      final hasTimePattern = _hhmmRe.hasMatch(rawName);
       final hasVs = q.contains(' vs ') || q.contains(' v ') || q.contains(' u21 ') || q.contains(' u23 ') || q.contains(' u19 ');
       if (rawName.contains('⚽') ||
           (hasTimePattern && hasVs) ||
@@ -441,10 +462,26 @@ class IptvChannelModel {
       if (classified.isHot) hot = true;
     }
 
+    final finalCleanTitle = parsedCleanTitle.isNotEmpty ? parsedCleanTitle : extractCleanTitle(rawName);
+    final finalMatchTime = parsedMatchTime.isNotEmpty ? parsedMatchTime : extractMatchTime(rawName);
+    final finalMatchTs = json['matchTimestamp'] is int ? json['matchTimestamp'] : (int.tryParse(json['matchTimestamp']?.toString() ?? '0') ?? 0);
+    final finalCat = parsedCategory.isNotEmpty ? parsedCategory : 'FIXED_TV';
+    final lowerName = rawName.toLowerCase();
+    final explicitlyFinished = lowerName.contains('hết giờ') ||
+        lowerName.contains('ft ') ||
+        lowerName.endsWith('ft') ||
+        lowerName.contains('kết thúc');
+    final startEpochMs = (finalCat == 'FOOTBALL' || finalCat == 'OTHER_SPORTS')
+        ? _computeStartEpochMs(finalMatchTime, rawName, finalMatchTs)
+        : finalMatchTs;
+    final plOrC1 = (finalCat == 'FOOTBALL')
+        ? _computeIsPremierLeagueOrC1(rawName, finalCleanTitle, rawGroup)
+        : false;
+
     return IptvChannelModel(
       id: json['id']?.toString() ?? '',
       name: rawName,
-      cleanTitle: parsedCleanTitle.isNotEmpty ? parsedCleanTitle : extractCleanTitle(rawName),
+      cleanTitle: finalCleanTitle,
       logo: json['logo']?.toString() ?? '',
       url: json['url']?.toString() ?? '',
       proxyUrl: json['proxyUrl']?.toString() ?? '',
@@ -455,13 +492,16 @@ class IptvChannelModel {
       sourceId: json['sourceId']?.toString() ?? 'pl-default',
       sourceName: json['sourceName']?.toString() ?? 'Kênh Quốc Gia',
       isLive: json['isLive'] == true,
-      matchTime: parsedMatchTime.isNotEmpty ? parsedMatchTime : extractMatchTime(rawName),
-      matchTimestamp: json['matchTimestamp'] is int ? json['matchTimestamp'] : (int.tryParse(json['matchTimestamp']?.toString() ?? '0') ?? 0),
-      category: parsedCategory.isNotEmpty ? parsedCategory : 'FIXED_TV',
+      matchTime: finalMatchTime,
+      matchTimestamp: finalMatchTs,
+      category: finalCat,
       priorityLevel: priority,
       isFamous: famous,
       isVietnam: vn,
       isHot: hot,
+      parsedStartEpochMs: startEpochMs,
+      isPremierLeagueOrC1: plOrC1,
+      isExplicitlyFinished: explicitlyFinished,
     );
   }
 
@@ -496,24 +536,24 @@ class IptvChannelModel {
     if (rawUrl.isEmpty) return rawUrl;
     var u = rawUrl.trim();
     if (u.contains('cdnflv.xbdbotv.live/live/')) {
-      return u.replaceAll('cdnflv.xbdbotv.live/live/', 'cdnhls.xbdbotv.live/live/').replaceAll(RegExp(r'\.flv(\?|$)', caseSensitive: false), r'/index.m3u8$1');
+      return u.replaceAll('cdnflv.xbdbotv.live/live/', 'cdnhls.xbdbotv.live/live/').replaceAll(_flvExtRe, r'/index.m3u8$1');
     }
     if (u.contains('flv.lauthaitv.cc/live/')) {
-      return u.replaceAll('flv.lauthaitv.cc/live/', 'hls.lauthaitv.cc/live/').replaceAll(RegExp(r'\.flv(\?|$)', caseSensitive: false), r'/index.m3u8$1');
+      return u.replaceAll('flv.lauthaitv.cc/live/', 'hls.lauthaitv.cc/live/').replaceAll(_flvExtRe, r'/index.m3u8$1');
     }
     if (u.contains('zundrixmediapipeline.com') || u.contains('meung.app') || u.contains('zktsva.app')) {
-      return u.replaceAll(RegExp(r'\.flv(\?|$)', caseSensitive: false), r'.m3u8$1');
+      return u.replaceAll(_flvExtRe, r'.m3u8$1');
     }
-    final mDomain = RegExp(r'domaincdn\.cc/livecdn/channel-?(\d+)\.flv', caseSensitive: false).firstMatch(u);
+    final mDomain = _domainCdnRe.firstMatch(u);
     if (mDomain != null) {
       return 'https://live2.zundrixmediapipeline.com/live/channel${mDomain.group(1)}.m3u8';
     }
-    final mPro2 = RegExp(r'pro2cdnlive\.com/live/channel-?(\d+)\.flv', caseSensitive: false).firstMatch(u);
+    final mPro2 = _pro2CdnRe.firstMatch(u);
     if (mPro2 != null) {
       return 'https://live2.zundrixmediapipeline.com/live/channel${mPro2.group(1)}.m3u8';
     }
     if (u.contains('.flv')) {
-      return u.replaceAll(RegExp(r'\.flv(\?|$)', caseSensitive: false), r'.m3u8$1');
+      return u.replaceAll(_flvExtRe, r'.m3u8$1');
     }
     return u;
   }
@@ -541,7 +581,7 @@ class IptvChannelModel {
     final isProxied = finalUrl.contains('/api/iptv/stream-proxy');
     return StreamChannel(
       name: group,
-      title: name.replaceAll(RegExp(r'\[flv\]', caseSensitive: false), '[HLS]').replaceAll(RegExp(r'\(flv\)', caseSensitive: false), '(HLS)'),
+      title: name.replaceAll(_flvBracketRe, '[HLS]').replaceAll(_flvParenRe, '(HLS)'),
       url: finalUrl,
       headers: isProxied ? const {} : headers,
     );

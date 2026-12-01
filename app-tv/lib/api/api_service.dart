@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 import '../models/match_model.dart';
 export '../models/match_model.dart';
@@ -7,6 +8,45 @@ import '../models/movie_model.dart';
 import '../models/iptv_channel_model.dart';
 import '../models/gdrive_model.dart';
 import '../models/telegram_model.dart';
+
+/// Top-level background-isolate JSON parsers (keeps Android TV UI thread at 60fps with zero ANR)
+List<MatchModel> _parseAndSortMatchesIsolate(String rawJson) {
+  final data = json.decode(rawJson);
+  if (data is List && data.isNotEmpty) {
+    final matches = data
+        .whereType<Map>()
+        .map((item) => MatchModel.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+    MatchModel.sortByPriority(matches);
+    return matches;
+  }
+  return [];
+}
+
+List<MatchModel> _parseAndSortCatalogMatchesIsolate(String rawJson) {
+  final data = json.decode(rawJson);
+  if (data is Map && data['metas'] is List) {
+    final List list = data['metas'] as List;
+    final matches = list
+        .whereType<Map>()
+        .map((item) => MatchModel.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+    MatchModel.sortByPriority(matches);
+    return matches;
+  }
+  return [];
+}
+
+List<IptvChannelModel> _parseIptvChannelsIsolate(String rawJson) {
+  final data = json.decode(rawJson);
+  if (data is List) {
+    return data
+        .whereType<Map>()
+        .map<IptvChannelModel>((item) => IptvChannelModel.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+  return [];
+}
 
 class ApiService {
   static const String defaultHost = 'https://stremio.laboon.vn';
@@ -46,15 +86,9 @@ class ApiService {
     try {
       final res = await _client.get(Uri.parse(apiUrl)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
-        final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data is List && data.isNotEmpty) {
-          final matches = data
-              .whereType<Map>()
-              .map((item) => MatchModel.fromJson(Map<String, dynamic>.from(item)))
-              .toList();
-          MatchModel.sortByPriority(matches);
-          return matches;
-        }
+        final rawBody = utf8.decode(res.bodyBytes);
+        final matches = await compute(_parseAndSortMatchesIsolate, rawBody);
+        if (matches.isNotEmpty) return matches;
       }
     } catch (_) {}
 
@@ -75,25 +109,13 @@ class ApiService {
     try {
       final res = await _client.get(Uri.parse(catalogUrl)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
-        final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data is Map && data['metas'] is List) {
-          final List list = data['metas'] as List;
-          final matches = list
-              .whereType<Map>()
-              .map((item) => MatchModel.fromJson(Map<String, dynamic>.from(item)))
-              .toList();
-          MatchModel.sortByPriority(matches);
-          return matches;
-        }
+        final rawBody = utf8.decode(res.bodyBytes);
+        return await compute(_parseAndSortCatalogMatchesIsolate, rawBody);
       }
     } catch (e) {
       // Log or handle error
     }
     return [];
-  }
-
-  void _sortMatches(List<MatchModel> matches) {
-    MatchModel.sortByPriority(matches);
   }
 
   /// Fetches available stream channels (with BLV names and proxy headers) for a match.
@@ -570,13 +592,8 @@ class ApiService {
     try {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
-        final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data is List) {
-          return data
-              .where((item) => item is Map<String, dynamic> || item is Map)
-              .map<IptvChannelModel>((item) => IptvChannelModel.fromJson(Map<String, dynamic>.from(item as Map)))
-              .toList();
-        }
+        final rawBody = utf8.decode(res.bodyBytes);
+        return await compute(_parseIptvChannelsIsolate, rawBody);
       }
     } catch (e) {
       // Log error

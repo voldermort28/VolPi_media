@@ -23,6 +23,30 @@ class MatchModel {
   final String source;
   final String score;
 
+  // Pre-compiled RegExp & lookup tables (allocated once, not per-match or per-sort comparison)
+  static final RegExp _prefixRe = RegExp(r'^(xoilac|socolive|gavang|vebo):');
+  static final RegExp _leagueRe = RegExp(r'🏆\s*([^•\n]+)');
+  static final RegExp _timeDescRe = RegExp(r'⏱️\s*([^\n]+)');
+  static final RegExp _vsRe = RegExp(r'⚽\s*([^v]+)\s+vs\s+([^\n]+)');
+  static final RegExp _muRe = RegExp(r'(^|\s)mu(\s|$)');
+  static final RegExp _mcRe = RegExp(r'(^|\s)mc(\s|$)');
+  static final RegExp _c1Re = RegExp(r'(^|[\s\[(])c1([\s\])]|$)');
+  static final RegExp _dateTimeRe = RegExp(r'(\d{1,2}):(\d{2})\s*[-/ ]\s*(\d{1,2})[\./-](\d{1,2})');
+  static final RegExp _timeOnlyRe = RegExp(r'(\d{1,2}):(\d{2})');
+
+  static const List<String> _nonEnglishPlCountries = [
+    'kuwait', 'ai cập', 'egypt', 'belarus', 'nga', 'russia',
+    'scotland', 'israel', 'ukraine', 'ireland', 'wales', 'canada',
+    'úc', 'australia', 'kazakhstan', 'singapore', 'thái', 'thai',
+    'indo', 'ấn độ', 'india', 'nam phi', 'hàn quốc', 'korea', 'qatar',
+    'uae', 'saudi', 'iraq', 'armenia', 'georgia', 'azerbaijan',
+  ];
+
+  // Instance-level caches to avoid repeated RegExp / DateTime parsing during O(N log N) sorting
+  DateTime? _cachedStartTime;
+  bool _startTimeComputed = false;
+  bool? _cachedPlOrC1;
+
   MatchModel({
     required this.id,
     required this.slug,
@@ -55,7 +79,7 @@ class MatchModel {
     final String id = json['id'] ?? '';
     final String slug = (json['slug'] != null && json['slug'].toString().isNotEmpty)
         ? json['slug']
-        : id.replaceFirst(RegExp(r'^(xoilac|socolive|gavang|vebo):'), '');
+        : id.replaceFirst(_prefixRe, '');
 
     String detectedSource = json['source'] ?? '';
     if (detectedSource.isEmpty) {
@@ -77,13 +101,13 @@ class MatchModel {
 
     if (home.isEmpty || away.isEmpty) {
       if (desc.isNotEmpty) {
-        final leagueMatch = RegExp(r'🏆\s*([^•\n]+)').firstMatch(desc);
+        final leagueMatch = _leagueRe.firstMatch(desc);
         if (leagueMatch != null) league = leagueMatch.group(1)!.trim();
 
-        final timeMatch = RegExp(r'⏱️\s*([^\n]+)').firstMatch(desc);
+        final timeMatch = _timeDescRe.firstMatch(desc);
         if (timeMatch != null) time = timeMatch.group(1)!.trim();
 
-        final vsMatch = RegExp(r'⚽\s*([^v]+)\s+vs\s+([^\n]+)').firstMatch(desc);
+        final vsMatch = _vsRe.firstMatch(desc);
         if (vsMatch != null) {
           home = vsMatch.group(1)!.trim();
           away = vsMatch.group(2)!.trim();
@@ -231,7 +255,7 @@ class MatchModel {
         teamsAndTitle.contains('manchester united') ||
         teamsAndTitle.contains('man utd') ||
         teamsAndTitle.contains('man united') ||
-        RegExp(r'(^|\s)mu(\s|$)').hasMatch(teamsAndTitle);
+        _muRe.hasMatch(teamsAndTitle);
 
     // Check User Favorite Clubs (e.g. Man City, Liverpool, Arsenal, Real Madrid, Barca...)
     final List<Map<String, dynamic>> favoriteClubs = [
@@ -305,7 +329,7 @@ class MatchModel {
         if (matchFavorite) break;
       }
       if (!matchFavorite) {
-        if (RegExp(r'(^|\s)mc(\s|$)').hasMatch(teamsAndTitle)) {
+        if (_mcRe.hasMatch(teamsAndTitle)) {
           matchFavorite = true;
           badgeText = 'MAN CITY';
         }
@@ -379,7 +403,7 @@ class MatchModel {
         leagueLower.contains('c1 châu âu') ||
         leagueLower.contains('ucl') ||
         (leagueLower.contains('champions league') && !isOtherConfederation) ||
-        RegExp(r'(^|[\s\[(])c1([\s\])]|$)').hasMatch(leagueLower)
+        _c1Re.hasMatch(leagueLower)
     );
 
     final bool isEnglishPl = (
@@ -387,13 +411,7 @@ class MatchModel {
         allText.contains('ngoại hạng anh') ||
         allText.contains('epl') ||
         allText.contains('english premier league')
-    ) && ![
-      'kuwait', 'ai cập', 'egypt', 'belarus', 'nga', 'russia',
-      'scotland', 'israel', 'ukraine', 'ireland', 'wales', 'canada',
-      'úc', 'australia', 'kazakhstan', 'singapore', 'thái', 'thai',
-      'indo', 'ấn độ', 'india', 'nam phi', 'hàn quốc', 'korea', 'qatar',
-      'uae', 'saudi', 'iraq', 'armenia', 'georgia', 'azerbaijan'
-    ].any((c) => leagueLower.contains(c));
+    ) && !_nonEnglishPlCountries.any((c) => leagueLower.contains(c));
 
     final bool isPlOrC1 = !esportsDetected && !isLowerOrWomenLeague && (isEnglishPl || isUefaC1);
 
@@ -459,11 +477,13 @@ class MatchModel {
     );
   }
 
-  /// Parses match kickoff time into local DateTime.
+  /// Parses match kickoff time into local DateTime (cached per instance).
   DateTime? get matchStartTime {
+    if (_startTimeComputed) return _cachedStartTime;
+    _startTimeComputed = true;
+
     // 1. Try parsing time string with date: e.g. "22:55 - 04.10" or "22:55 04/10"
-    final regex = RegExp(r'(\d{1,2}):(\d{2})\s*[-/ ]\s*(\d{1,2})[\./-](\d{1,2})');
-    final m = regex.firstMatch(time);
+    final m = _dateTimeRe.firstMatch(time);
     if (m != null) {
       final hour = int.parse(m.group(1)!);
       final min = int.parse(m.group(2)!);
@@ -472,22 +492,24 @@ class MatchModel {
       final now = DateTime.now();
       int year = now.year;
       if (now.month == 12 && month == 1) year++;
-      return DateTime(year, month, day, hour, min);
+      _cachedStartTime = DateTime(year, month, day, hour, min);
+      return _cachedStartTime;
     }
 
     // 2. Try parsing time string with only hour:minute: e.g. "22:55"
-    final timeOnlyRegex = RegExp(r'(\d{1,2}):(\d{2})');
-    final mTime = timeOnlyRegex.firstMatch(time);
+    final mTime = _timeOnlyRe.firstMatch(time);
     if (mTime != null) {
       final hour = int.parse(mTime.group(1)!);
       final min = int.parse(mTime.group(2)!);
       final now = DateTime.now();
-      return DateTime(now.year, now.month, now.day, hour, min);
+      _cachedStartTime = DateTime(now.year, now.month, now.day, hour, min);
+      return _cachedStartTime;
     }
 
     // 3. Fallback to matchTimestamp
     if (matchTimestamp > 0) {
-      return DateTime.fromMillisecondsSinceEpoch(matchTimestamp);
+      _cachedStartTime = DateTime.fromMillisecondsSinceEpoch(matchTimestamp);
+      return _cachedStartTime;
     }
 
     return null;
@@ -530,6 +552,7 @@ class MatchModel {
 
   /// Returns true if this match belongs to Premier League (Ngoại Hạng Anh) or UEFA Champions League (Cúp C1)
   bool get isPremierLeagueOrC1 {
+    if (_cachedPlOrC1 != null) return _cachedPlOrC1!;
     final l = league.toLowerCase();
     final bool isOtherConfederation = l.contains('caf') ||
         l.contains('africa') ||
@@ -548,7 +571,7 @@ class MatchModel {
         l.contains('c1 châu âu') ||
         l.contains('ucl') ||
         (l.contains('champions league') && !isOtherConfederation) ||
-        RegExp(r'(^|[\s\[(])c1([\s\])]|$)').hasMatch(l)
+        _c1Re.hasMatch(l)
     );
 
     final bool isEnglishPl = (
@@ -556,15 +579,10 @@ class MatchModel {
         l.contains('ngoại hạng anh') ||
         l.contains('epl') ||
         l.contains('english premier league')
-    ) && ![
-      'kuwait', 'ai cập', 'egypt', 'belarus', 'nga', 'russia',
-      'scotland', 'israel', 'ukraine', 'ireland', 'wales', 'canada',
-      'úc', 'australia', 'kazakhstan', 'singapore', 'thái', 'thai',
-      'indo', 'ấn độ', 'india', 'nam phi', 'hàn quốc', 'korea', 'qatar',
-      'uae', 'saudi', 'iraq', 'armenia', 'georgia', 'azerbaijan'
-    ].any((c) => l.contains(c));
+    ) && !_nonEnglishPlCountries.any((c) => l.contains(c));
 
-    return isEnglishPl || isUefaC1;
+    _cachedPlOrC1 = isEnglishPl || isUefaC1;
+    return _cachedPlOrC1!;
   }
 
   /// Returns true if this match belongs to a grass/minor league.

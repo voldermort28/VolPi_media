@@ -532,175 +532,172 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
           borderColor = const Color(0xFFE50914);
         }
 
-        return RepaintBoundary(
-          child: TvFocusableCard(
-            focusNode: isFirstMatch ? _firstCardFocusNode : null,
-            onTap: () => _onMatchSelected(match),
-            borderRadius: BorderRadius.circular(6),
-            scale: 1.05,
-            focusBorderColor: Colors.white,
-            child: Container(
-              width: cardWidth,
-              padding: EdgeInsets.symmetric(
-                horizontal: isMobile ? 10 : 12,
-                vertical: isMobile ? 8 : 10,
-              ),
-              decoration: BoxDecoration(
-                color: const Color(0xFF181818),
-                borderRadius: BorderRadius.circular(6),
-                border: Border(
-                  left: BorderSide(
-                    color: borderColor,
-                    width: 3.5,
-                  ),
-                  top: BorderSide(color: Colors.white.withOpacity(0.06)),
-                  right: BorderSide(color: Colors.white.withOpacity(0.06)),
-                  bottom: BorderSide(color: Colors.white.withOpacity(0.06)),
+        return TvFocusableCard(
+          focusNode: isFirstMatch ? _firstCardFocusNode : null,
+          onTap: () => _onMatchSelected(match),
+          borderRadius: BorderRadius.circular(6),
+          scale: 1.05,
+          focusBorderColor: Colors.white,
+          child: Container(
+            width: cardWidth,
+            padding: EdgeInsets.symmetric(
+              horizontal: isMobile ? 10 : 12,
+              vertical: isMobile ? 8 : 10,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0xFF181818),
+              border: Border(
+                left: BorderSide(
+                  color: borderColor,
+                  width: 3.5,
                 ),
+                top: BorderSide(color: Colors.white.withOpacity(0.06)),
+                right: BorderSide(color: Colors.white.withOpacity(0.06)),
+                bottom: BorderSide(color: Colors.white.withOpacity(0.06)),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  // Row 1: League & Status Badges
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          match.league,
-                          style: TextStyle(
-                            color: Colors.white70,
-                            fontSize: isMobile ? 10 : 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (match.isOngoingNow)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFDC2626),
-                            borderRadius: BorderRadius.circular(3),
-                          ),
-                          child: const Text(
-                            'LIVE',
-                            style: TextStyle(color: Colors.white, fontSize: 8.5, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                    ],
-                  ),
-
-                  // Row 2: Teams & Logos
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Column(
-                      children: [
-                        // Home Team
-                        Row(
-                          children: [
-                            if (match.homeLogo.isNotEmpty)
-                              CachedNetworkImage(
-                                imageUrl: match.homeLogo,
-                                width: isMobile ? 16 : 18,
-                                height: isMobile ? 16 : 18,
-                                memCacheWidth: 48,
-                                memCacheHeight: 48,
-                                fit: BoxFit.contain,
-                                errorWidget: (_, __, ___) => const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
-                              )
-                            else
-                              const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                match.homeTeam,
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: isMobile ? 11.5 : 12.5,
-                                  fontWeight: match.isMuFavorite || match.isVietnam ? FontWeight.bold : FontWeight.w600,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-
-                        // Away Team
-                        Row(
-                          children: [
-                            if (match.awayLogo.isNotEmpty)
-                              CachedNetworkImage(
-                                imageUrl: match.awayLogo,
-                                width: isMobile ? 16 : 18,
-                                height: isMobile ? 16 : 18,
-                                memCacheWidth: 48,
-                                memCacheHeight: 48,
-                                fit: BoxFit.contain,
-                                errorWidget: (_, __, ___) => const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
-                              )
-                            else
-                              const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                match.awayTeam,
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: isMobile ? 11.5 : 12.5,
-                                  fontWeight: match.isMuFavorite || match.isVietnam ? FontWeight.bold : FontWeight.w600,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  // Row 3: Kickoff Time & Priority Badge
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      // Kickoff time or Score
-                      Text(
-                        match.score.isNotEmpty
-                            ? match.score
-                            : (match.isOngoingNow ? match.liveMinuteLabel : match.time),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                // Row 1: League & Status Badges
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        match.league,
                         style: TextStyle(
-                          color: match.isOngoingNow ? const Color(0xFF38BDF8) : Colors.white60,
-                          fontSize: isMobile ? 9.5 : 10.5,
-                          fontWeight: match.isOngoingNow ? FontWeight.bold : FontWeight.normal,
+                          color: Colors.white70,
+                          fontSize: isMobile ? 10 : 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (match.isOngoingNow)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDC2626),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                        child: const Text(
+                          'LIVE',
+                          style: TextStyle(color: Colors.white, fontSize: 8.5, fontWeight: FontWeight.bold),
                         ),
                       ),
+                  ],
+                ),
 
-                      // Priority Badge (MU / VN / EPL / C1 / Hot)
-                      if (badgeLabel != null)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: badgeColor.withOpacity(0.2),
-                            borderRadius: BorderRadius.circular(3),
-                            border: Border.all(color: badgeColor, width: 0.7),
-                          ),
-                          child: Text(
-                            badgeLabel,
-                            style: TextStyle(
-                              color: badgeColor,
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.bold,
+                // Row 2: Teams & Logos
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    children: [
+                      // Home Team
+                      Row(
+                        children: [
+                          if (match.homeLogo.isNotEmpty)
+                            CachedNetworkImage(
+                              imageUrl: match.homeLogo,
+                              width: isMobile ? 16 : 18,
+                              height: isMobile ? 16 : 18,
+                              memCacheWidth: 48,
+                              memCacheHeight: 48,
+                              fit: BoxFit.contain,
+                              errorWidget: (_, __, ___) => const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
+                            )
+                          else
+                            const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              match.homeTeam,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: isMobile ? 11.5 : 12.5,
+                                fontWeight: match.isMuFavorite || match.isVietnam ? FontWeight.bold : FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                        ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+
+                      // Away Team
+                      Row(
+                        children: [
+                          if (match.awayLogo.isNotEmpty)
+                            CachedNetworkImage(
+                              imageUrl: match.awayLogo,
+                              width: isMobile ? 16 : 18,
+                              height: isMobile ? 16 : 18,
+                              memCacheWidth: 48,
+                              memCacheHeight: 48,
+                              fit: BoxFit.contain,
+                              errorWidget: (_, __, ___) => const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
+                            )
+                          else
+                            const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              match.awayTeam,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: isMobile ? 11.5 : 12.5,
+                                fontWeight: match.isMuFavorite || match.isVietnam ? FontWeight.bold : FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
-                ],
-              ),
+                ),
+
+                // Row 3: Kickoff Time & Priority Badge
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    // Kickoff time or Score
+                    Text(
+                      match.score.isNotEmpty
+                          ? match.score
+                          : (match.isOngoingNow ? match.liveMinuteLabel : match.time),
+                      style: TextStyle(
+                        color: match.isOngoingNow ? const Color(0xFF38BDF8) : Colors.white60,
+                        fontSize: isMobile ? 9.5 : 10.5,
+                        fontWeight: match.isOngoingNow ? FontWeight.bold : FontWeight.normal,
+                      ),
+                    ),
+
+                    // Priority Badge (MU / VN / EPL / C1 / Hot)
+                    if (badgeLabel != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withOpacity(0.2),
+                          borderRadius: BorderRadius.circular(3),
+                          border: Border.all(color: badgeColor, width: 0.7),
+                        ),
+                        child: Text(
+                          badgeLabel,
+                          style: TextStyle(
+                            color: badgeColor,
+                            fontSize: 8.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
         );

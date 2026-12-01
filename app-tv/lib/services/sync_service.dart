@@ -28,7 +28,14 @@ class SyncService with WidgetsBindingObserver {
       FavoritesService.instance.syncTriggerNotifier.addListener(_onDataChanged);
     }
 
-    syncFull(baseUrl);
+    // Khởi động nhẹ nhàng: chỉ pull dữ liệu mới về; chỉ push nếu có lệnh xóa chờ từ phiên trước
+    final hasPendingDeletions = WatchHistoryService.instance.pendingDeletions.isNotEmpty ||
+        FavoritesService.instance.pendingDeletions.isNotEmpty;
+    if (hasPendingDeletions) {
+      syncFull(baseUrl);
+    } else {
+      pullFromServer(baseUrl);
+    }
     _startPeriodicPull();
   }
 

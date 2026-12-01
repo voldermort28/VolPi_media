@@ -1361,7 +1361,12 @@ class MusicScreenState extends State<MusicScreen> {
                                     ),
                                     clipBehavior: Clip.antiAlias,
                                     child: item.artUri != null
-                                        ? CachedNetworkImage(imageUrl: item.artUri.toString(), fit: BoxFit.cover)
+                                        ? CachedNetworkImage(
+                                            imageUrl: item.artUri.toString(),
+                                            fit: BoxFit.cover,
+                                            memCacheWidth: 100,
+                                            memCacheHeight: 100,
+                                          )
                                         : const Icon(Icons.music_note_rounded, color: Color(0xFF38BDF8), size: 24),
                                   ),
                                   const SizedBox(width: 12),

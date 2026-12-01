@@ -18,7 +18,13 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:banner="@drawable/banner"
+        android:largeHeap="true"
         android:usesCleartextTraffic="true">
+
+        <!-- Force stable OpenGL Skia renderer on Android TV GPUs (avoids Flutter 3.22 Impeller Vulkan OOM/lag) -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
         
         <activity
             android:name=".MainActivity"

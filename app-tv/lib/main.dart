@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'api/api_service.dart';
@@ -10,12 +12,36 @@ import 'services/update_service.dart';
 import 'services/watch_history_service.dart';
 import 'services/audio_player_handler.dart';
 
+class _MemoryPressureObserver with WidgetsBindingObserver {
+  @override
+  void didHaveMemoryPressure() {
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    debugPrint('[MemoryGuard] Evicted imageCache on OS memory pressure');
+  }
+}
+
+final _MemoryPressureObserver _memoryObserver = _MemoryPressureObserver();
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Low-RAM TV & Device Optimization: limit image cache to prevent GC thrashing & lag
-  PaintingBinding.instance.imageCache.maximumSize = 120;
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 25 << 20; // 25 MB
+  // Chặn toàn bộ lỗi UI & Async chưa bắt được để tránh văng app đột ngột trên Android TV
+  FlutterError.onError = (FlutterErrorDetails details) {
+    debugPrint('[FlutterError] ${details.exceptionAsString()}');
+  };
+  WidgetsBinding.instance.platformDispatcher.onError = (Object error, StackTrace stack) {
+    debugPrint('[AsyncError] $error');
+    return true;
+  };
+
+  // Tự động xả cache ảnh ngay lập tức khi Android TV cảnh báo thiếu RAM (tránh bị lmkd giết app)
+  WidgetsBinding.instance.addObserver(_memoryObserver);
+
+  // Giới hạn ImageCache chặt chẽ hơn trên Android TV (RAM 1.5-2GB) để tránh tràn VRAM & GC giật
+  final bool isAndroid = !kIsWeb && Platform.isAndroid;
+  PaintingBinding.instance.imageCache.maximumSize = isAndroid ? 60 : 110;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = isAndroid ? (14 << 20) : (24 << 20);
 
   // Allow all orientations (TV landscape, Phone portrait/landscape, iPad both)
   try {
@@ -33,7 +59,7 @@ void main() async {
 
   Future<void> safeInit(String name, Future<dynamic> Function() task) async {
     try {
-      await task().timeout(const Duration(seconds: 2));
+      await task().timeout(const Duration(milliseconds: 1500));
     } catch (e) {
       debugPrint('[Main] $name init fallback: $e');
     }
@@ -67,7 +93,7 @@ class VolPiMediaApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF0F172A),
+        scaffoldBackgroundColor: const Color(0xFF0F0F0F),
         primaryColor: const Color(0xFF38BDF8),
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFF38BDF8),

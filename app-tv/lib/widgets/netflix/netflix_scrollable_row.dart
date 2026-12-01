@@ -116,7 +116,7 @@ class NetflixScrollableRowState extends State<NetflixScrollableRow> {
                 controller: _scrollController,
                 padding: widget.padding,
                 scrollDirection: Axis.horizontal,
-                cacheExtent: 700,
+                cacheExtent: 260,
                 itemCount: widget.itemCount,
                 separatorBuilder: (_, __) => SizedBox(width: widget.itemSpacing),
                 itemBuilder: (context, idx) {

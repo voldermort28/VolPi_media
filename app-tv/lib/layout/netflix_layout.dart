@@ -1,9 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api/api_service.dart';
-import '../models/update_model.dart';
 import '../screens/football_screen.dart';
 import '../screens/football_aggregate_screen.dart';
 import '../screens/global_search_screen.dart';
@@ -36,7 +37,10 @@ class NetflixLayout extends StatefulWidget {
 class _NetflixLayoutState extends State<NetflixLayout> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int _currentTabIndex = 0; // 0: Home, 1: Xoilac, 2: Tổng Hợp Bóng Đá, 3: Anime, 4: IPTV, 5: Nghe Nhạc
-  final Set<int> _loadedTabs = {0}; // Chỉ nạp trước Tab 0 lúc khởi động để tránh tràn RAM / CPU spike trên Android TV
+  // LRU danh sách các tab đang giữ trong RAM: Android TV tối đa 2 tab (giải phóng ngay tab cũ chống OOM)
+  final List<int> _mountedTabOrder = [0];
+  Timer? _startupSyncTimer;
+  Timer? _startupUpdateTimer;
 
   // Tab GlobalKeys to trigger reloads from Header bar
   final GlobalKey<NetflixHomeScreenState> _homeKey = GlobalKey<NetflixHomeScreenState>();
@@ -56,14 +60,23 @@ class _NetflixLayoutState extends State<NetflixLayout> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkOtaUpdate(silent: true);
-      SyncService.init(widget.apiService.baseUrl);
+    // Trì hoãn các tác vụ nền 2.5-4s sau khi màn hình chính lên hình để tránh tranh chấp CPU/RAM lúc mở app TV
+    _startupSyncTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) {
+        SyncService.init(widget.apiService.baseUrl);
+      }
+    });
+    _startupUpdateTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) {
+        _checkOtaUpdate(silent: true);
+      }
     });
   }
 
   @override
   void dispose() {
+    _startupSyncTimer?.cancel();
+    _startupUpdateTimer?.cancel();
     for (final node in _sidebarFocusNodes) {
       node.dispose();
     }
@@ -126,10 +139,21 @@ class _NetflixLayoutState extends State<NetflixLayout> {
   }
 
   void _selectTab(int idx) {
+    final int maxMounted = (!kIsWeb && Platform.isAndroid) ? 2 : 4;
+    final bool tabChanged = _currentTabIndex != idx;
     setState(() {
-      _loadedTabs.add(idx);
       _currentTabIndex = idx;
+      _mountedTabOrder.remove(idx);
+      _mountedTabOrder.add(idx);
+      while (_mountedTabOrder.length > maxMounted) {
+        final evicted = _mountedTabOrder.removeAt(0);
+        _lastContentFocusPerTab.remove(evicted);
+      }
     });
+    if (tabChanged && !kIsWeb && Platform.isAndroid) {
+      // Giải phóng bitmap ảnh của tab cũ trên Android TV để giữ RAM luôn nhẹ
+      PaintingBinding.instance.imageCache.clear();
+    }
   }
 
   /// Chuyển focus từ sidebar sang vùng nội dung một cách ổn định:
@@ -621,32 +645,31 @@ class _NetflixLayoutState extends State<NetflixLayout> {
   }
 
   // =========================================================================
-  // SHARED INDEXED TAB CONTENT (LAZY MOUNTED TO PREVENT COLD-BOOT RAM SPIKE)
+  // SHARED INDEXED TAB CONTENT (LRU-CAPPED TO PREVENT ANDROID TV OOM)
   // =========================================================================
   Widget _buildIndexedTabContent() {
-    _loadedTabs.add(_currentTabIndex);
+    if (!_mountedTabOrder.contains(_currentTabIndex)) {
+      _mountedTabOrder.add(_currentTabIndex);
+    }
     return IndexedStack(
       index: _currentTabIndex,
       children: [
-        // Tab 0: Netflix Home (Billboard + Horizontal Carousels)
+        // Tab 0: Netflix Home (Horizontal Carousels)
         ExcludeFocus(
           excluding: _currentTabIndex != 0,
-          child: NetflixHomeScreen(
-            key: _homeKey,
-            apiService: widget.apiService,
-            onNavigateTab: (tabIdx) {
-              setState(() {
-                _loadedTabs.add(tabIdx);
-                _currentTabIndex = tabIdx;
-              });
-            },
-          ),
+          child: _mountedTabOrder.contains(0)
+              ? NetflixHomeScreen(
+                  key: _homeKey,
+                  apiService: widget.apiService,
+                  onNavigateTab: _selectTab,
+                )
+              : const SizedBox.shrink(),
         ),
 
         // Tab 1: Xôi Lạc TV
         ExcludeFocus(
           excluding: _currentTabIndex != 1,
-          child: _loadedTabs.contains(1)
+          child: _mountedTabOrder.contains(1)
               ? FootballScreen(
                   key: _xoilacKey,
                   apiService: widget.apiService,
@@ -660,7 +683,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         // Tab 2: Tổng Hợp Bóng Đá
         ExcludeFocus(
           excluding: _currentTabIndex != 2,
-          child: _loadedTabs.contains(2)
+          child: _mountedTabOrder.contains(2)
               ? FootballAggregateScreen(
                   key: _footballAggregateKey,
                   apiService: widget.apiService,
@@ -673,7 +696,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         // Tab 3: Anime & Phim
         ExcludeFocus(
           excluding: _currentTabIndex != 3,
-          child: _loadedTabs.contains(3)
+          child: _mountedTabOrder.contains(3)
               ? NetflixAnimeScreen(
                   key: _animeKey,
                   apiService: widget.apiService,
@@ -686,7 +709,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         // Tab 4: Truyền Hình (IPTV)
         ExcludeFocus(
           excluding: _currentTabIndex != 4,
-          child: _loadedTabs.contains(4)
+          child: _mountedTabOrder.contains(4)
               ? IptvScreen(
                   key: _iptvKey,
                   apiService: widget.apiService,
@@ -698,7 +721,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         // Tab 5: Nghe Nhạc
         ExcludeFocus(
           excluding: _currentTabIndex != 5,
-          child: _loadedTabs.contains(5)
+          child: _mountedTabOrder.contains(5)
               ? MusicScreen(
                   key: _musicKey,
                   apiService: widget.apiService,
@@ -746,7 +769,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
           SizedBox(
             width: 24,
             height: 24,
-            child: Image.asset('assets/volpi_logo.png', fit: BoxFit.contain),
+            child: Image.asset('assets/volpi_logo.png', fit: BoxFit.contain, cacheWidth: 64, cacheHeight: 64),
           ),
           const SizedBox(width: 8),
 
@@ -848,7 +871,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                   SizedBox(
                     width: 36,
                     height: 36,
-                    child: Image.asset('assets/volpi_logo.png', fit: BoxFit.contain),
+                    child: Image.asset('assets/volpi_logo.png', fit: BoxFit.contain, cacheWidth: 72, cacheHeight: 72),
                   ),
                   const SizedBox(width: 12),
                   const Expanded(
@@ -885,41 +908,41 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                   final isSelected = _currentTabIndex == idx;
                   return InkWell(
                     onTap: () {
-                      setState(() {
-                        _currentTabIndex = idx;
-                      });
+                      _selectTab(idx);
                       Navigator.of(context).pop();
                     },
                     borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      height: 48,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: isSelected ? const Color(0xFF262626) : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                        border: isSelected
-                            ? const Border(left: BorderSide(color: Color(0xFFE50914), width: 3.5))
-                            : null,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            item['icon'] as IconData,
-                            size: 22,
-                            color: isSelected ? const Color(0xFFE50914) : Colors.white70,
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Text(
-                              item['label'] as String,
-                              style: TextStyle(
-                                color: isSelected ? Colors.white : Colors.white70,
-                                fontSize: 14,
-                                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        height: 48,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: isSelected ? const Color(0xFF262626) : Colors.transparent,
+                          border: isSelected
+                              ? const Border(left: BorderSide(color: Color(0xFFE50914), width: 3.5))
+                              : null,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              item['icon'] as IconData,
+                              size: 22,
+                              color: isSelected ? const Color(0xFFE50914) : Colors.white70,
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Text(
+                                item['label'] as String,
+                                style: TextStyle(
+                                  color: isSelected ? Colors.white : Colors.white70,
+                                  fontSize: 14,
+                                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   );

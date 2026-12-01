@@ -209,6 +209,8 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
                         child: Image.asset(
                           'assets/volpi_logo.png',
                           fit: BoxFit.contain,
+                          cacheWidth: 72,
+                          cacheHeight: 72,
                         ),
                       ),
                       _buildExpandingLabel(
@@ -278,7 +280,6 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
                                 color: widget.selectedIndex == idx
                                     ? const Color(0xFF262626)
                                     : Colors.transparent,
-                                borderRadius: BorderRadius.circular(8),
                                 border: widget.selectedIndex == idx
                                     ? const Border(
                                         left: BorderSide(

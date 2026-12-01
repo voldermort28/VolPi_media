@@ -1,11 +1,7 @@
 import 'dart:async';
-import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'netflix/netflix_scrollable_row.dart';
-
-bool get _isMacOS => !kIsWeb && Platform.isMacOS;
 
 class TvFocusableCard extends StatefulWidget {
   final Widget child;
@@ -207,6 +203,34 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
   @override
   Widget build(BuildContext context) {
     super.build(context);
+
+    Widget cardVisual = DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: _isFocused
+          ? BoxDecoration(
+              borderRadius: widget.borderRadius,
+              border: Border.all(
+                color: widget.focusBorderColor,
+                width: 3.5,
+              ),
+              color: widget.focusBorderColor.withOpacity(0.08),
+            )
+          : const BoxDecoration(),
+      child: ClipRRect(
+        borderRadius: widget.borderRadius,
+        child: widget.child,
+      ),
+    );
+
+    if (widget.scale != 1.0) {
+      cardVisual = AnimatedScale(
+        scale: _isFocused ? widget.scale : 1.0,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOutCubic,
+        child: cardVisual,
+      );
+    }
+
     return RepaintBoundary(
       child: Focus(
         focusNode: _focusNode,
@@ -275,28 +299,7 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
                     widget.onLongPress!();
                   }
                 : null,
-            child: AnimatedScale(
-              scale: _isFocused ? widget.scale : 1.0,
-              duration: const Duration(milliseconds: 120),
-              curve: Curves.easeOutCubic,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 120),
-                foregroundDecoration: BoxDecoration(
-                  borderRadius: widget.borderRadius,
-                  border: Border.all(
-                    color: _isFocused ? widget.focusBorderColor : Colors.transparent,
-                    width: _isFocused ? 3.5 : 0.0,
-                  ),
-                  color: _isFocused
-                      ? widget.focusBorderColor.withOpacity(0.08)
-                      : Colors.transparent,
-                ),
-                child: ClipRRect(
-                  borderRadius: widget.borderRadius,
-                  child: widget.child,
-                ),
-              ),
-            ),
+            child: cardVisual,
           ),
         ),
       ),
