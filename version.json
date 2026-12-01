@@ -1,10 +1,10 @@
 {
-  "version": "2.2.59",
-  "build": 125,
-  "tag_name": "v2.2.59",
-  "changelog": "• VolPi Media v2.2.59 (Đủ 3 Nền Tảng Android TV, iOS & macOS — Home Theo Giải Đấu, Lịch 10 Trận MU & Vòng Tiếp Theo Giờ VN + Fix Live Nghỉ Giữa Giờ + Smart Auto-Heal Domain):\n- Trang chủ bóng đá theo từng Category giải đấu (giống bộ lọc Xôi Lạc): Đang thi đấu trực tiếp, Manchester United, Tâm điểm, Việt Nam & V-League, Ngoại Hạng Anh, Cúp C1, La Liga, Serie A, Bundesliga, Các trận khác & Trận đấu đã kết thúc (trong 10 giờ qua). Phần Phim & Anime giữ nguyên hoàn toàn.\n- Lịch thi đấu thông minh chuẩn Giờ Việt Nam (GMT+7): Mục Manchester United tự hiển thị lịch 10 trận tương lai nếu ngày đó không đá; mọi giải đấu không có trận trong ngày tự hiển thị lịch thi đấu vòng tiếp theo.\n- Tạm ẩn tab Xôi Lạc (dễ bật lại bằng cờ cấu hình), bỏ bảng popup tự động thông báo cập nhật lúc mở app (giữ nguyên nút Cập nhật thủ công).\n- Sửa công thức thời gian trận Đang thi đấu trực tiếp: cộng đủ 15 phút nghỉ giữa giờ & bù giờ, hiển thị chuẩn \"Nghỉ giữa giờ\" và trừ 15 phút cho Hiệp 2.\n- Backend Smart Domain Auto-Healer 4 tầng + chuyển runner Apple CI sang macos-15 ổn định hơn.",
+  "version": "2.2.60",
+  "build": 126,
+  "tag_name": "v2.2.60",
+  "changelog": "• VolPi Media v2.2.60 (Đủ 3 Nền Tảng Android TV, iOS & macOS — Home Theo Giải Đấu, Lịch 10 Trận MU & Vòng Tiếp Theo Giờ VN + Fix Live Nghỉ Giữa Giờ + Smart Auto-Heal Domain):\n- Trang chủ bóng đá theo từng Category giải đấu (giống bộ lọc Xôi Lạc): Đang thi đấu trực tiếp, Manchester United, Tâm điểm, Việt Nam & V-League, Ngoại Hạng Anh, Cúp C1, La Liga, Serie A, Bundesliga, Các trận khác & Trận đấu đã kết thúc (trong 10 giờ qua). Phần Phim & Anime giữ nguyên hoàn toàn.\n- Lịch thi đấu thông minh chuẩn Giờ Việt Nam (GMT+7): Mục Manchester United tự hiển thị lịch 10 trận tương lai nếu ngày đó không đá; mọi giải đấu không có trận trong ngày tự hiển thị lịch thi đấu vòng tiếp theo.\n- Tạm ẩn tab Xôi Lạc (dễ bật lại bằng cờ cấu hình), bỏ bảng popup tự động thông báo cập nhật lúc mở app (giữ nguyên nút Cập nhật thủ công).\n- Sửa công thức thời gian trận Đang thi đấu trực tiếp: cộng đủ 15 phút nghỉ giữa giờ & bù giờ, hiển thị chuẩn \"Nghỉ giữa giờ\" và trừ 15 phút cho Hiệp 2.\n- Backend Smart Domain Auto-Healer 4 tầng + chuyển runner Apple CI sang macos-15-intel (build Universal macOS + iOS IPA ổn định).",
   "apkUrl": "https://stremio.laboon.vn/download/VolPi-Media-AndroidTV.apk",
   "ipaUrl": "https://stremio.laboon.vn/download/VolPi-Media-iOS.ipa",
   "macosUrl": "https://stremio.laboon.vn/download/VolPi-Media-macOS.zip",
-  "published_at": "2026-12-01T19:27:00Z"
+  "published_at": "2026-12-01T19:45:00Z"
 }
