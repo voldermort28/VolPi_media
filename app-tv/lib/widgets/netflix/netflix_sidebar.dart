@@ -4,6 +4,7 @@ import '../tv_focusable_card.dart';
 
 class NetflixSidebar extends StatefulWidget {
   final int selectedIndex;
+  final List<Map<String, dynamic>>? menuItems;
   final ValueChanged<int> onTabSelected;
   final VoidCallback onSwitchToOldUI;
   final VoidCallback onProfilePressed;
@@ -17,6 +18,7 @@ class NetflixSidebar extends StatefulWidget {
   const NetflixSidebar({
     super.key,
     required this.selectedIndex,
+    this.menuItems,
     required this.onTabSelected,
     required this.onSwitchToOldUI,
     required this.onProfilePressed,
@@ -36,76 +38,65 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
   bool _isExpanded = false;
   bool _hasKeyboardFocus = false;
 
-  final List<Map<String, dynamic>> _menuItems = [
-    {
-      'icon': Icons.home_rounded,
-      'label': 'Trang chủ',
-    },
-    {
-      'icon': Icons.sports_soccer_rounded,
-      'label': 'Xôi Lạc TV',
-    },
-    {
-      'icon': Icons.sports_rounded,
-      'label': 'Tổng Hợp Bóng Đá',
-    },
-    {
-      'icon': Icons.auto_awesome_rounded,
-      'label': 'Anime & Phim',
-    },
-    {
-      'icon': Icons.live_tv_rounded,
-      'label': 'Truyền Hình (IPTV)',
-    },
-    {
-      'icon': Icons.music_note_rounded,
-      'label': 'Nghe Nhạc',
-    },
+  static const List<Map<String, dynamic>> _defaultMenuItems = [
+    {'icon': Icons.home_rounded, 'label': 'Trang chủ'},
+    {'icon': Icons.sports_rounded, 'label': 'Tổng Hợp Bóng Đá'},
+    {'icon': Icons.auto_awesome_rounded, 'label': 'Anime & Phim'},
+    {'icon': Icons.live_tv_rounded, 'label': 'Truyền Hình (IPTV)'},
+    {'icon': Icons.music_note_rounded, 'label': 'Nghe Nhạc'},
   ];
+
+  List<Map<String, dynamic>> get _menuItems => widget.menuItems ?? _defaultMenuItems;
+  int get _searchIdx => _menuItems.length;
+  int get _refreshIdx => _menuItems.length + 1;
+  int get _updateIdx => _menuItems.length + 2;
+  int get _profileIdx => _menuItems.length + 3;
+
+  FocusNode? _nodeAt(int index) {
+    final nodes = widget.focusNodes;
+    if (nodes == null || index < 0 || index >= nodes.length) return null;
+    return nodes[index];
+  }
 
   KeyEventResult _handleSidebarItemKey(int index, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
 
     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
       if (index < _menuItems.length - 1) {
-        widget.focusNodes?[index + 1].requestFocus();
+        _nodeAt(index + 1)?.requestFocus();
         return KeyEventResult.handled;
       } else if (index == _menuItems.length - 1) {
-        // Move from last menu item (5) to Tìm kiếm (6)
-        widget.focusNodes?[6].requestFocus();
+        _nodeAt(_searchIdx)?.requestFocus();
         return KeyEventResult.handled;
-      } else if (index == 6) {
-        // Move from Tìm kiếm (6) to Làm mới (7)
-        widget.focusNodes?[7].requestFocus();
+      } else if (index == _searchIdx) {
+        _nodeAt(_refreshIdx)?.requestFocus();
         return KeyEventResult.handled;
-      } else if (index == 7) {
-        // Move from Làm mới (7) to Cập nhật (8)
-        widget.focusNodes?[8].requestFocus();
+      } else if (index == _refreshIdx) {
+        _nodeAt(_updateIdx)?.requestFocus();
         return KeyEventResult.handled;
-      } else if (index == 8) {
-        // Move from Cập nhật (8) to Profile (10)
-        widget.focusNodes?[10].requestFocus();
+      } else if (index == _updateIdx) {
+        _nodeAt(_profileIdx)?.requestFocus();
         return KeyEventResult.handled;
-      } else if (index >= 10) {
+      } else if (index >= _profileIdx) {
         return KeyEventResult.handled;
       }
     } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
       if (index > 0 && index < _menuItems.length) {
-        widget.focusNodes?[index - 1].requestFocus();
+        _nodeAt(index - 1)?.requestFocus();
         return KeyEventResult.handled;
       } else if (index == 0) {
         return KeyEventResult.handled;
-      } else if (index == 6) {
-        widget.focusNodes?[_menuItems.length - 1].requestFocus();
+      } else if (index == _searchIdx) {
+        _nodeAt(_menuItems.length - 1)?.requestFocus();
         return KeyEventResult.handled;
-      } else if (index == 7) {
-        widget.focusNodes?[6].requestFocus();
+      } else if (index == _refreshIdx) {
+        _nodeAt(_searchIdx)?.requestFocus();
         return KeyEventResult.handled;
-      } else if (index == 8) {
-        widget.focusNodes?[7].requestFocus();
+      } else if (index == _updateIdx) {
+        _nodeAt(_refreshIdx)?.requestFocus();
         return KeyEventResult.handled;
-      } else if (index == 10) {
-        widget.focusNodes?[8].requestFocus();
+      } else if (index == _profileIdx) {
+        _nodeAt(_updateIdx)?.requestFocus();
         return KeyEventResult.handled;
       }
     } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
@@ -321,16 +312,14 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
                           ),
                         ),
                       ],
-                      // Global Search Button (Index 6)
+                      // Global Search Button
                       const SizedBox(height: 10),
                       const Divider(color: Color(0xFF262626), height: 1, thickness: 1),
                       const SizedBox(height: 10),
                       Focus(
-                        onKeyEvent: (node, event) => _handleSidebarItemKey(6, event),
+                        onKeyEvent: (node, event) => _handleSidebarItemKey(_searchIdx, event),
                         child: TvFocusableCard(
-                          focusNode: (widget.focusNodes != null && 6 < widget.focusNodes!.length)
-                              ? widget.focusNodes![6]
-                              : null,
+                          focusNode: _nodeAt(_searchIdx),
                           onTap: () => widget.onSearchPressed?.call(),
                           borderRadius: BorderRadius.circular(8),
                           focusBorderColor: const Color(0xFFE50914),
@@ -368,18 +357,16 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
 
                 const Divider(color: Color(0xFF262626), height: 1, thickness: 1),
 
-                // 3. Bottom Actions: Refresh, Update, Switch to V1, Profile
+                // 3. Bottom Actions: Refresh, Update, Profile
                 Padding(
                   padding: const EdgeInsets.all(10),
                   child: Column(
                     children: [
                       // 1. Làm mới dữ liệu
                       Focus(
-                        onKeyEvent: (node, event) => _handleSidebarItemKey(7, event),
+                        onKeyEvent: (node, event) => _handleSidebarItemKey(_refreshIdx, event),
                         child: TvFocusableCard(
-                          focusNode: (widget.focusNodes != null && widget.focusNodes!.length > 7)
-                              ? widget.focusNodes![7]
-                              : null,
+                          focusNode: _nodeAt(_refreshIdx),
                           onTap: widget.onRefresh ?? () {},
                           borderRadius: BorderRadius.circular(8),
                           focusBorderColor: const Color(0xFF38BDF8),
@@ -433,11 +420,9 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
 
                       // 2. Cập nhật ứng dụng
                       Focus(
-                        onKeyEvent: (node, event) => _handleSidebarItemKey(8, event),
+                        onKeyEvent: (node, event) => _handleSidebarItemKey(_updateIdx, event),
                         child: TvFocusableCard(
-                          focusNode: (widget.focusNodes != null && widget.focusNodes!.length > 8)
-                              ? widget.focusNodes![8]
-                              : null,
+                          focusNode: _nodeAt(_updateIdx),
                           onTap: widget.onCheckUpdate ?? () {},
                           borderRadius: BorderRadius.circular(8),
                           focusBorderColor: const Color(0xFF38BDF8),
@@ -480,13 +465,11 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
 
                       const SizedBox(height: 6),
 
-                      // 4. Profile / Secret
+                      // 3. Profile / Secret
                       Focus(
-                        onKeyEvent: (node, event) => _handleSidebarItemKey(10, event),
+                        onKeyEvent: (node, event) => _handleSidebarItemKey(_profileIdx, event),
                         child: TvFocusableCard(
-                          focusNode: (widget.focusNodes != null && widget.focusNodes!.length > 10)
-                              ? widget.focusNodes![10]
-                              : null,
+                          focusNode: _nodeAt(_profileIdx),
                           onTap: widget.onProfilePressed,
                           borderRadius: BorderRadius.circular(8),
                           focusBorderColor: Colors.white,

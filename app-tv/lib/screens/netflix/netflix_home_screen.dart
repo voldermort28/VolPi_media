@@ -30,36 +30,40 @@ class NetflixHomeScreen extends StatefulWidget {
   NetflixHomeScreenState createState() => NetflixHomeScreenState();
 }
 
+class _HomeCategoryBucket {
+  final List<MatchModel> matches;
+  final bool isFallbackSchedule;
+
+  const _HomeCategoryBucket({
+    this.matches = const [],
+    this.isFallbackSchedule = false,
+  });
+}
+
 class NetflixHomeScreenState extends State<NetflixHomeScreen> {
   Future<void> refresh() => _loadData(forceRefresh: true);
 
-  List<MatchModel> _matches = [];
-  List<MatchModel> _majorMatches = [];
   List<MatchModel> _liveMatches = [];
-  List<MatchModel> _vietnamMatches = [];
+  List<MatchModel> _majorMatches = [];
+  _HomeCategoryBucket _muBucket = const _HomeCategoryBucket();
+  _HomeCategoryBucket _vietnamBucket = const _HomeCategoryBucket();
+  _HomeCategoryBucket _eplBucket = const _HomeCategoryBucket();
+  _HomeCategoryBucket _c1Bucket = const _HomeCategoryBucket();
+  _HomeCategoryBucket _laLigaBucket = const _HomeCategoryBucket();
+  _HomeCategoryBucket _serieABucket = const _HomeCategoryBucket();
+  _HomeCategoryBucket _bundesligaBucket = const _HomeCategoryBucket();
+  List<MatchModel> _otherTodayMatches = [];
+  List<MatchModel> _recentFinishedMatches = [];
   List<WatchHistoryItem> _continueWatching = [];
   List<FavoriteItem> _favorites = [];
   bool _isLoading = true;
   String? _errorMessage;
 
   final ScrollController _scrollController = ScrollController();
-  final FocusNode _firstContinueFocusNode = FocusNode();
-  final FocusNode _firstFavoritesFocusNode = FocusNode();
-  final FocusNode _firstLiveFocusNode = FocusNode();
-  final FocusNode _firstVietnamFocusNode = FocusNode();
-  final FocusNode _firstMajorFocusNode = FocusNode();
-  final FocusNode _firstOtherMatchFocusNode = FocusNode();
+  final FocusNode _firstCardFocusNode = FocusNode();
 
-  FocusNode get firstCardFocusNode {
-    if (_continueWatching.isNotEmpty) return _firstContinueFocusNode;
-    if (_favorites.isNotEmpty) return _firstFavoritesFocusNode;
-    if (_liveMatches.isNotEmpty) return _firstLiveFocusNode;
-    if (_vietnamMatches.isNotEmpty) return _firstVietnamFocusNode;
-    if (_majorMatches.isNotEmpty) return _firstMajorFocusNode;
-    return _firstOtherMatchFocusNode;
-  }
-
-  FocusNode get billboardPlayFocusNode => firstCardFocusNode;
+  FocusNode get firstCardFocusNode => _firstCardFocusNode;
+  FocusNode get billboardPlayFocusNode => _firstCardFocusNode;
 
   @override
   void initState() {
@@ -74,12 +78,7 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
     WatchHistoryService.instance.changeNotifier.removeListener(_onHistoryChanged);
     FavoritesService.instance.changeNotifier.removeListener(_onFavoritesChanged);
     _scrollController.dispose();
-    _firstContinueFocusNode.dispose();
-    _firstFavoritesFocusNode.dispose();
-    _firstLiveFocusNode.dispose();
-    _firstVietnamFocusNode.dispose();
-    _firstMajorFocusNode.dispose();
-    _firstOtherMatchFocusNode.dispose();
+    _firstCardFocusNode.dispose();
     super.dispose();
   }
 
@@ -105,6 +104,30 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
     }
   }
 
+  List<MatchModel> _sortMatchesChrono(List<MatchModel> list) {
+    final copy = List<MatchModel>.from(list);
+    copy.sort((a, b) {
+      if (a.isOngoingNow != b.isOngoingNow) {
+        return a.isOngoingNow ? -1 : 1;
+      }
+      final tA = a.matchTimestamp;
+      final tB = b.matchTimestamp;
+      if (tA > 0 && tB > 0 && tA != tB) return tA.compareTo(tB);
+      return a.importanceScore.compareTo(b.importanceScore);
+    });
+    return copy;
+  }
+
+  String _dedupMatchKey(MatchModel m) {
+    String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final h = norm(m.homeTeam);
+    final a = norm(m.awayTeam);
+    final hShort = h.length > 7 ? h.substring(0, 7) : h;
+    final aShort = a.length > 7 ? a.substring(0, 7) : a;
+    final bucket = m.matchTimestamp > 0 ? (m.matchTimestamp ~/ (3 * 3600 * 1000)) : 0;
+    return '${hShort}_${aShort}_$bucket';
+  }
+
   Future<void> _loadData({bool forceRefresh = false}) async {
     setState(() {
       _isLoading = true;
@@ -116,67 +139,117 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
     }
 
     try {
-      final results = await widget.apiService.getLiveMatches(forceRefresh: forceRefresh, source: 'xoilac');
+      // Fetch Xoilac live matches and GMT+7 upcoming/finished schedules in parallel
+      final liveFuture = widget.apiService.getLiveMatches(forceRefresh: forceRefresh, source: 'xoilac');
+      final schedulesFuture = widget.apiService
+          .getHomeFootballSchedules(forceRefresh: forceRefresh)
+          .catchError((_) => HomeFootballSchedules.empty);
+
+      final results = await liveFuture;
+      final schedules = await schedulesFuture;
       if (!mounted) return;
 
       final nonEsports = results.where((m) => !m.isEsports).toList();
+      final activeMatches = nonEsports.where((m) => !m.isFinishedMatch).toList();
 
-      // 1. Vietnam Football matches (V-League 1 & 2, Cúp Quốc Gia, ĐTQG, C1/C2 Châu Á...)
-      final vnMatches = nonEsports
-          .where((m) => m.isVietnam && !m.isFinishedMatch)
-          .toList();
+      // 1. Live Now Matches (with 15m halftime + stoppage included)
+      final live = _sortMatchesChrono(
+        activeMatches.where((m) => m.isOngoingNow).toList(),
+      );
 
-      vnMatches.sort((a, b) {
-        if (a.isOngoingNow != b.isOngoingNow) {
-          return a.isOngoingNow ? -1 : 1;
-        }
-        return a.matchTimestamp.compareTo(b.matchTimestamp);
-      });
-
-      // 2. Score-based ranking for Major Matches (Tâm điểm & Hero Banner)
+      // 2. Score-based ranking for Spotlight / Major Matches (⭐ Tâm điểm)
       int getMatchScore(MatchModel m) {
         int score = 0;
-        // Tier 1: Đội Tuyển Việt Nam & V-League (Ưu tiên số 1 tuyệt đối cho khán giả Việt Nam)
         if (m.isVietnam) score += 10000;
-        // Tier 2: Manchester United (CLB Yêu thích số 1 của User)
         if (m.isMuFavorite) score += 8000;
-        // Tier 3: Đại chiến CLB hàng đầu thế giới (Real Madrid, Barca, Man City, Arsenal, Liverpool, Bayern, v.v.)
         if (m.isFavorite) score += 6000;
-        // Tier 4: Ngoại Hạng Anh & Cúp C1 Châu Âu (UEFA Champions League chuẩn)
         if (m.isPremierLeagueOrC1) score += 4000;
-        // Tier 5: Trận Hot / Famous từ hệ thống
         if (m.isHot) score += 2000;
         if (m.isFamous) score += 1000;
-
-        // Trận đang diễn ra trực tiếp được ưu tiên hơn trận chưa đá
         if (m.isOngoingNow) score += 500;
-
         return score;
       }
 
-      final major = nonEsports
-          .where((m) =>
-              !m.isFinishedMatch &&
-              (m.isFamous || m.isVietnam || m.isFavorite || m.isHot || m.isPremierLeagueOrC1))
-          .toList();
-
+      final major = activeMatches.where((m) => m.matchesLeagueCategory('major')).toList();
       major.sort((a, b) {
         final scoreA = getMatchScore(a);
         final scoreB = getMatchScore(b);
-        if (scoreA != scoreB) {
-          return scoreB.compareTo(scoreA); // High score first
-        }
+        if (scoreA != scoreB) return scoreB.compareTo(scoreA);
         return a.matchTimestamp.compareTo(b.matchTimestamp);
       });
 
-      // 3. Live now matches
-      final live = nonEsports.where((m) => m.isOngoingNow && !m.isFinishedMatch).toList();
+      // Helper: build today-in-Vietnam category bucket, falling back to next-round / future fixtures
+      _HomeCategoryBucket buildBucket(String catId, List<MatchModel> fallbackList, {int maxItems = 15}) {
+        final todayMatches = _sortMatchesChrono(
+          activeMatches.where((m) => m.matchesLeagueCategory(catId) && m.isTodayVietnam).toList(),
+        );
+        if (todayMatches.isNotEmpty) {
+          return _HomeCategoryBucket(matches: todayMatches.take(maxItems).toList(), isFallbackSchedule: false);
+        }
+        if (fallbackList.isNotEmpty) {
+          return _HomeCategoryBucket(matches: fallbackList.take(maxItems).toList(), isFallbackSchedule: true);
+        }
+        // Secondary fallback: upcoming future matches in Xoilac list for this category
+        final futureFromXoilac = _sortMatchesChrono(
+          activeMatches.where((m) => m.matchesLeagueCategory(catId)).toList(),
+        );
+        if (futureFromXoilac.isNotEmpty) {
+          return _HomeCategoryBucket(matches: futureFromXoilac.take(maxItems).toList(), isFallbackSchedule: false);
+        }
+        return const _HomeCategoryBucket();
+      }
+
+      // 3. Manchester United (Today playable -> else 10 upcoming fixtures GMT+7)
+      final muBucket = buildBucket('mu', schedules.muUpcoming, maxItems: 10);
+
+      // 4. League Categories matching FootballScreen (Xôi Lạc) filters
+      final vietnamBucket = buildBucket('vietnam', schedules.nextRounds['vietnam'] ?? const []);
+      final eplBucket = buildBucket('epl', schedules.nextRounds['epl'] ?? const []);
+      final c1Bucket = buildBucket('c1', schedules.nextRounds['c1'] ?? const []);
+      final laLigaBucket = buildBucket('laliga', schedules.nextRounds['laliga'] ?? const []);
+      final serieABucket = buildBucket('seriea', schedules.nextRounds['seriea'] ?? const []);
+      final bundesligaBucket = buildBucket('bundesliga', schedules.nextRounds['bundesliga'] ?? const []);
+
+      // 5. Other Matches Today (not belonging to the 6 major league categories above)
+      final otherToday = _sortMatchesChrono(
+        activeMatches.where((m) =>
+            m.isTodayVietnam &&
+            !m.matchesLeagueCategory('vietnam') &&
+            !m.matchesLeagueCategory('epl') &&
+            !m.matchesLeagueCategory('c1') &&
+            !m.matchesLeagueCategory('laliga') &&
+            !m.matchesLeagueCategory('seriea') &&
+            !m.matchesLeagueCategory('bundesliga')).toList(),
+      ).take(15).toList();
+
+      // 6. Recently Finished Matches within last 10 hours (merged Xoilac + ESPN with scores)
+      final Map<String, MatchModel> finishedMap = {};
+      for (final m in schedules.recentFinished) {
+        if (m.isFinishedWithin10Hours || m.isFinishedFlag) {
+          finishedMap[_dedupMatchKey(m)] = m;
+        }
+      }
+      for (final m in nonEsports.where((m) => m.isFinishedWithin10Hours)) {
+        final key = _dedupMatchKey(m);
+        if (!finishedMap.containsKey(key)) {
+          finishedMap[key] = m;
+        }
+      }
+      final recentFinished = finishedMap.values.toList()
+        ..sort((a, b) => b.matchTimestamp.compareTo(a.matchTimestamp));
 
       setState(() {
-        _matches = nonEsports;
-        _vietnamMatches = vnMatches;
-        _majorMatches = major;
         _liveMatches = live;
+        _majorMatches = major.take(15).toList();
+        _muBucket = muBucket;
+        _vietnamBucket = vietnamBucket;
+        _eplBucket = eplBucket;
+        _c1Bucket = c1Bucket;
+        _laLigaBucket = laLigaBucket;
+        _serieABucket = serieABucket;
+        _bundesligaBucket = bundesligaBucket;
+        _otherTodayMatches = otherToday;
+        _recentFinishedMatches = recentFinished.take(15).toList();
         _continueWatching = WatchHistoryService.instance
             .getContinueWatching(excludeCategory: 'secret')
             .where((item) => !item.category.contains('secret') && !item.category.contains('private'))
@@ -190,8 +263,8 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
 
       // Tự động focus thẻ nội dung đầu tiên trên Android TV khi tải xong dữ liệu
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && firstCardFocusNode.canRequestFocus) {
-          firstCardFocusNode.requestFocus();
+        if (mounted && _firstCardFocusNode.canRequestFocus) {
+          _firstCardFocusNode.requestFocus();
         }
       });
     } catch (e) {
@@ -205,6 +278,20 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
   }
 
   void _onMatchSelected(MatchModel match) async {
+    if (match.isScheduleOnly || match.isFinishedMatch) {
+      final msg = match.isFinishedMatch
+          ? '🏁 Trận đã kết thúc: ${match.homeTeam} vs ${match.awayTeam}${match.score.isNotEmpty ? ' (${match.score})' : ''} • ${match.vietnamTimeLabel} (Giờ VN)'
+          : '📅 Lịch thi đấu: ${match.homeTeam} vs ${match.awayTeam} lúc ${match.vietnamTimeLabel} (Giờ VN). Link phát sóng sẽ mở trước giờ bóng lăn!';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: match.isFinishedMatch ? const Color(0xFF334155) : const Color(0xFF0284C7),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
     final streams = await LoadingDialogHelper.runWithLoading(
       context,
       () => widget.apiService.getMatchStreams(match.id, source: 'xoilac'),
@@ -560,12 +647,155 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
       );
     }
 
-    // Xác định mục đầu tiên để gán focus node chính (primary entry node cho Android TV)
-    final bool hasContinue = _continueWatching.isNotEmpty;
-    final bool hasFavorites = _favorites.isNotEmpty;
-    final bool hasLive = _liveMatches.isNotEmpty;
-    final bool hasVietnam = _vietnamMatches.isNotEmpty;
-    final bool hasMajor = _majorMatches.isNotEmpty;
+    bool assignedPrimaryFocus = false;
+    FocusNode? takePrimaryFocusNode() {
+      if (!assignedPrimaryFocus) {
+        assignedPrimaryFocus = true;
+        return _firstCardFocusNode;
+      }
+      return null;
+    }
+
+    final List<Widget> sections = [const SizedBox(height: 18)];
+
+    void addLeagueSection({
+      required String title,
+      required _HomeCategoryBucket bucket,
+      String fallbackBadge = '📅 VÒNG TIẾP THEO • GIỜ VN',
+      Color badgeColor = const Color(0xFF38BDF8),
+      Widget? emptyWidget,
+    }) {
+      if (bucket.matches.isNotEmpty) {
+        sections.addAll([
+          _buildSectionTitle(
+            title,
+            badge: bucket.isFallbackSchedule ? fallbackBadge : null,
+            badgeColor: badgeColor,
+          ),
+          _buildMatchesRow(bucket.matches, firstNode: takePrimaryFocusNode()),
+          const SizedBox(height: 20),
+        ]);
+      } else if (emptyWidget != null) {
+        sections.addAll([
+          _buildSectionTitle(title),
+          emptyWidget,
+          const SizedBox(height: 20),
+        ]);
+      }
+    }
+
+    // 1. CONTINUE WATCHING (🍿 TIẾP TỤC XEM — Giữ nguyên Anime & Phim)
+    if (_continueWatching.isNotEmpty) {
+      sections.addAll([
+        _buildSectionTitle('🍿 TIẾP TỤC XEM CHO BẠN'),
+        _buildContinueWatchingRow(firstNode: takePrimaryFocusNode()),
+        const SizedBox(height: 20),
+      ]);
+    }
+
+    // 2. FAVORITES (❤️ DANH SÁCH YÊU THÍCH — Giữ nguyên Anime & Phim)
+    if (_favorites.isNotEmpty) {
+      sections.addAll([
+        _buildSectionTitle('❤️ DANH SÁCH YÊU THÍCH'),
+        _buildFavoritesRow(firstNode: takePrimaryFocusNode()),
+        const SizedBox(height: 20),
+      ]);
+    }
+
+    // 3. LIVE NOW MATCHES (🔴 ĐANG THI ĐẤU TRỰC TIẾP — đã cộng 15p nghỉ giữa giờ + bù giờ)
+    if (_liveMatches.isNotEmpty) {
+      sections.addAll([
+        _buildSectionTitle(
+          '🔴 ĐANG THI ĐẤU TRỰC TIẾP',
+          badge: '${_liveMatches.length} TRẬN LIVE',
+          badgeColor: const Color(0xFFE50914),
+        ),
+        _buildMatchesRow(_liveMatches.take(15).toList(), firstNode: takePrimaryFocusNode()),
+        const SizedBox(height: 20),
+      ]);
+    }
+
+    // 4. MANCHESTER UNITED (hôm nay có trận -> xem ngay; không có -> lịch 10 trận tương lai giờ VN)
+    addLeagueSection(
+      title: '🔴 MANCHESTER UNITED',
+      bucket: _muBucket,
+      fallbackBadge: '📅 LỊCH 10 TRẬN SẮP TỚI • GIỜ VN',
+      badgeColor: const Color(0xFFEF4444),
+    );
+
+    // 5. SPOTLIGHT MATCHES (⭐ TRẬN CẦU TÂM ĐIỂM)
+    if (_majorMatches.isNotEmpty) {
+      sections.addAll([
+        _buildSectionTitle('⭐ TRẬN CẦU TÂM ĐIỂM'),
+        _buildMatchesRow(_majorMatches.take(15).toList(), firstNode: takePrimaryFocusNode()),
+        const SizedBox(height: 20),
+      ]);
+    }
+
+    // 6. VIETNAM FOOTBALL (🇻🇳 BÓNG ĐÁ VIỆT NAM & V-LEAGUE)
+    addLeagueSection(
+      title: '🇻🇳 BÓNG ĐÁ VIỆT NAM & V-LEAGUE',
+      bucket: _vietnamBucket,
+      fallbackBadge: '📅 VÒNG TIẾP THEO • GIỜ VN',
+      badgeColor: const Color(0xFFEAB308),
+      emptyWidget: _buildVietnamEmptyBanner(),
+    );
+
+    // 7. PREMIER LEAGUE (🏴󠁧󠁢󠁥󠁮󠁧󠁿 NGOẠI HẠNG ANH)
+    addLeagueSection(
+      title: '🏴󠁧󠁢󠁥󠁮󠁧󠁿 NGOẠI HẠNG ANH (PREMIER LEAGUE)',
+      bucket: _eplBucket,
+    );
+
+    // 8. UEFA CHAMPIONS LEAGUE (🏆 CÚP C1 CHÂU ÂU)
+    addLeagueSection(
+      title: '🏆 UEFA CHAMPIONS LEAGUE (CÚP C1)',
+      bucket: _c1Bucket,
+      fallbackBadge: '📅 LƯỢT ĐẤU TIẾP THEO • GIỜ VN',
+      badgeColor: const Color(0xFF818CF8),
+    );
+
+    // 9. LA LIGA (🇪🇸 TÂY BAN NHA)
+    addLeagueSection(
+      title: '🇪🇸 LA LIGA (TÂY BAN NHA)',
+      bucket: _laLigaBucket,
+    );
+
+    // 10. SERIE A (🇮🇹 ITALIA)
+    addLeagueSection(
+      title: '🇮🇹 SERIE A (ITALIA)',
+      bucket: _serieABucket,
+    );
+
+    // 11. BUNDESLIGA (🇩🇪 ĐỨC)
+    addLeagueSection(
+      title: '🇩🇪 BUNDESLIGA (ĐỨC)',
+      bucket: _bundesligaBucket,
+    );
+
+    // 12. OTHER MATCHES TODAY (⚽ CÁC TRẬN ĐẤU KHÁC HÔM NAY)
+    if (_otherTodayMatches.isNotEmpty) {
+      sections.addAll([
+        _buildSectionTitle('⚽ CÁC TRẬN ĐẤU KHÁC HÔM NAY'),
+        _buildMatchesRow(_otherTodayMatches, firstNode: takePrimaryFocusNode()),
+        const SizedBox(height: 20),
+      ]);
+    }
+
+    // 13. RECENTLY FINISHED MATCHES WITHIN LAST 10 HOURS (🏁 TRẬN ĐẤU ĐÃ KẾT THÚC)
+    if (_recentFinishedMatches.isNotEmpty) {
+      sections.addAll([
+        _buildSectionTitle(
+          '🏁 TRẬN ĐẤU ĐÃ KẾT THÚC',
+          badge: '10 GIỜ QUA • GIỜ VN',
+          badgeColor: const Color(0xFF94A3B8),
+        ),
+        _buildMatchesRow(_recentFinishedMatches, firstNode: takePrimaryFocusNode()),
+        const SizedBox(height: 32),
+      ]);
+    } else {
+      sections.add(const SizedBox(height: 24));
+    }
 
     return RefreshIndicator(
       onRefresh: () => _loadData(forceRefresh: true),
@@ -574,55 +804,7 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
         controller: _scrollController,
         cacheExtent: 300,
         physics: const AlwaysScrollableScrollPhysics(),
-        children: [
-          const SizedBox(height: 18),
-
-          // 1. CONTINUE WATCHING (🍿 TIẾP TỤC XEM)
-          if (hasContinue) ...[
-            _buildSectionTitle('🍿 TIẾP TỤC XEM CHO BẠN'),
-            _buildContinueWatchingRow(),
-            const SizedBox(height: 20),
-          ],
-
-          // 2. FAVORITES (❤️ DANH SÁCH YÊU THÍCH)
-          if (hasFavorites) ...[
-            _buildSectionTitle('❤️ DANH SÁCH YÊU THÍCH', onSeeAll: () => widget.onNavigateTab?.call(3)),
-            _buildFavoritesRow(),
-            const SizedBox(height: 20),
-          ],
-
-          // 3. LIVE NOW MATCHES (🔴 ĐANG THI ĐẤU TRỰC TIẾP)
-          if (hasLive) ...[
-            _buildSectionTitle('🔴 ĐANG THI ĐẤU TRỰC TIẾP', onSeeAll: () => widget.onNavigateTab?.call(1)),
-            _buildMatchesRow(_liveMatches.take(15).toList(), firstNode: _firstLiveFocusNode),
-            const SizedBox(height: 20),
-          ],
-
-          // 4. VIETNAM FOOTBALL (🇻🇳 BÓNG ĐÁ VIỆT NAM & V-LEAGUE)
-          if (hasVietnam) ...[
-            _buildSectionTitle('🇻🇳 BÓNG ĐÁ VIỆT NAM & V-LEAGUE', onSeeAll: () => widget.onNavigateTab?.call(1)),
-            _buildMatchesRow(_vietnamMatches.take(15).toList(), firstNode: _firstVietnamFocusNode),
-            const SizedBox(height: 20),
-          ] else ...[
-            _buildSectionTitle('🇻🇳 BÓNG ĐÁ VIỆT NAM & V-LEAGUE', onSeeAll: () => widget.onNavigateTab?.call(1)),
-            _buildVietnamEmptyBanner(),
-            const SizedBox(height: 20),
-          ],
-
-          // 5. SPOTLIGHT MATCHES (⭐ TRẬN CẦU TÂM ĐIỂM & GIẢI ĐẤU HÀNG ĐẦU)
-          if (hasMajor) ...[
-            _buildSectionTitle('⭐ TRẬN CẦU TÂM ĐIỂM & GIẢI HÀNG ĐẦU', onSeeAll: () => widget.onNavigateTab?.call(1)),
-            _buildMatchesRow(_majorMatches.take(15).toList(), firstNode: _firstMajorFocusNode),
-            const SizedBox(height: 20),
-          ],
-
-          // 6. ALL MATCHES (⚽ CÁC TRẬN ĐẤU KHÁC)
-          if (_matches.length > 3) ...[
-            _buildSectionTitle('⚽ CÁC TRẬN ĐẤU KHÁC HÔM NAY', onSeeAll: () => widget.onNavigateTab?.call(1)),
-            _buildMatchesRow(_matches.skip(3).take(10).toList(), firstNode: _firstOtherMatchFocusNode),
-            const SizedBox(height: 32),
-          ],
-        ],
+        children: sections,
       ),
     );
   }
@@ -633,7 +815,7 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
   Widget _buildVietnamEmptyBanner() {
     final bool isMobile = MediaQuery.of(context).size.width < 700;
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 0),
+      margin: EdgeInsets.symmetric(horizontal: isMobile ? 14 : 24),
       padding: EdgeInsets.symmetric(horizontal: isMobile ? 14 : 20, vertical: isMobile ? 12 : 16),
       decoration: BoxDecoration(
         color: const Color(0xFF141414),
@@ -674,7 +856,7 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  'Hôm nay chưa có trận diễn ra. Các trận đấu V.League 1 & 2, Cúp Quốc Gia, C1/C2 Châu Á (Nam Định, CAHN...) và ĐT Việt Nam (AFF Cup, Vòng loại World Cup) sẽ tự động cập nhật khi có lịch phát sóng.',
+                  'Hôm nay chưa có trận diễn ra. Các trận đấu V.League 1 & 2, Cúp Quốc Gia, C1/C2 Châu Á (Nam Định, CAHN...) và ĐT Việt Nam sẽ tự động cập nhật khi có lịch phát sóng.',
                   style: TextStyle(
                     color: Colors.white.withOpacity(0.65),
                     fontSize: isMobile ? 10.5 : 11.5,
@@ -692,7 +874,7 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
   // =========================================================================
   // SECTION TITLE
   // =========================================================================
-  Widget _buildSectionTitle(String title, {VoidCallback? onSeeAll}) {
+  Widget _buildSectionTitle(String title, {String? badge, Color badgeColor = const Color(0xFF38BDF8), VoidCallback? onSeeAll}) {
     final bool isMobile = MediaQuery.of(context).size.width < 700;
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -702,7 +884,6 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
         8,
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Flexible(
             child: Text(
@@ -717,6 +898,26 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (badge != null && badge.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: badgeColor.withOpacity(0.16),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: badgeColor.withOpacity(0.45), width: 0.8),
+              ),
+              child: Text(
+                badge,
+                style: TextStyle(
+                  color: badgeColor,
+                  fontSize: isMobile ? 9 : 9.5,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.3,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -725,14 +926,14 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
   // =========================================================================
   // CONTINUE WATCHING HORIZONTAL ROW (16:9 ratio + Netflix Red Progress Bar)
   // =========================================================================
-  Widget _buildContinueWatchingRow() {
+  Widget _buildContinueWatchingRow({FocusNode? firstNode}) {
     return NetflixScrollableRow(
       height: 140,
       itemCount: _continueWatching.length,
       itemBuilder: (context, idx) {
         final item = _continueWatching[idx];
         return TvFocusableCard(
-          focusNode: idx == 0 ? _firstContinueFocusNode : null,
+          focusNode: idx == 0 ? firstNode : null,
           onTap: () => _playContinueWatchingAtIndex(idx),
           onLongPress: () => _openContinueWatchingMenu(item),
           onSecondaryTap: () => _openContinueWatchingMenu(item),
@@ -848,14 +1049,14 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
   // =========================================================================
   // FAVORITES HORIZONTAL ROW (Poster Ratio)
   // =========================================================================
-  Widget _buildFavoritesRow() {
+  Widget _buildFavoritesRow({FocusNode? firstNode}) {
     return NetflixScrollableRow(
       height: 180,
       itemCount: _favorites.length,
       itemBuilder: (context, idx) {
         final item = _favorites[idx];
         return TvFocusableCard(
-          focusNode: idx == 0 ? _firstFavoritesFocusNode : null,
+          focusNode: idx == 0 ? firstNode : null,
           onTap: () => _onFavoriteItemTap(item),
           onLongPress: () => _openFavoritesMenu(item),
           onSecondaryTap: () => _openFavoritesMenu(item),
@@ -957,6 +1158,75 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
       itemCount: matches.length,
       itemBuilder: (context, idx) {
         final match = matches[idx];
+        final bool isFinished = match.isFinishedMatch;
+        final bool isSchedule = match.isScheduleOnly && !isFinished;
+        final bool isOngoing = match.isOngoingNow;
+        final String displayVnTime = match.vietnamTimeLabel;
+
+        Color leftBorderColor;
+        if (isFinished) {
+          leftBorderColor = const Color(0xFF475569);
+        } else if (match.isVietnam) {
+          leftBorderColor = const Color(0xFFEAB308);
+        } else if (match.isMuFavorite) {
+          leftBorderColor = const Color(0xFFDC2626);
+        } else if (isOngoing) {
+          leftBorderColor = const Color(0xFFE50914);
+        } else if (match.isPremierLeagueOrC1) {
+          leftBorderColor = const Color(0xFF38BDF8);
+        } else if (isSchedule) {
+          leftBorderColor = const Color(0xFF0284C7);
+        } else {
+          leftBorderColor = Colors.transparent;
+        }
+
+        String topBadgeText;
+        Color topBadgeBg;
+        Color topBadgeFg;
+        if (isOngoing) {
+          topBadgeText = match.score.isNotEmpty && match.score != 'VS' && match.score != '-'
+              ? 'LIVE ${match.score}'
+              : 'LIVE ${match.liveMinuteLabel}';
+          topBadgeBg = const Color(0xFFE50914).withOpacity(0.2);
+          topBadgeFg = const Color(0xFFE50914);
+        } else if (isFinished) {
+          topBadgeText = match.score.isNotEmpty && match.score != 'VS' && match.score != '-'
+              ? 'FT ${match.score}'
+              : 'HẾT GIỜ';
+          topBadgeBg = const Color(0xFF334155).withOpacity(0.5);
+          topBadgeFg = const Color(0xFFCBD5E1);
+        } else {
+          topBadgeText = displayVnTime;
+          topBadgeBg = Colors.white.withOpacity(0.08);
+          topBadgeFg = isSchedule ? const Color(0xFF7DD3FC) : const Color(0xFF38BDF8);
+        }
+
+        String footerText;
+        Color footerColor;
+        IconData footerIcon;
+        Color footerIconColor;
+        if (isOngoing) {
+          footerText = '🔴 Đang trực tiếp';
+          footerColor = const Color(0xFFE50914);
+          footerIcon = Icons.play_circle_fill_rounded;
+          footerIconColor = Colors.white70;
+        } else if (isFinished) {
+          footerText = '🏁 Kết thúc • $displayVnTime';
+          footerColor = const Color(0xFF94A3B8);
+          footerIcon = Icons.check_circle_outline_rounded;
+          footerIconColor = Colors.white38;
+        } else if (isSchedule) {
+          footerText = '📅 Lịch thi đấu • Giờ VN';
+          footerColor = const Color(0xFF94A3B8);
+          footerIcon = Icons.calendar_today_rounded;
+          footerIconColor = const Color(0xFF38BDF8);
+        } else {
+          footerText = 'Full HD • BLV Tiếng Việt';
+          footerColor = const Color(0xFF737373);
+          footerIcon = Icons.play_circle_fill_rounded;
+          footerIconColor = Colors.white70;
+        }
+
         return TvFocusableCard(
           focusNode: idx == 0 ? firstNode : null,
           onTap: () => _onMatchSelected(match),
@@ -969,16 +1239,10 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
                 ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
                 : const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFF181818),
+              color: isFinished ? const Color(0xFF14161A) : const Color(0xFF181818),
               border: Border(
                 left: BorderSide(
-                  color: match.isVietnam
-                      ? const Color(0xFFEAB308)
-                      : (match.isMuFavorite
-                          ? const Color(0xFFDC2626)
-                          : (match.isOngoingNow
-                              ? const Color(0xFFE50914)
-                              : (match.isPremierLeagueOrC1 ? const Color(0xFF38BDF8) : Colors.transparent))),
+                  color: leftBorderColor,
                   width: 3.5,
                 ),
                 top: BorderSide(color: Colors.white.withOpacity(0.06)),
@@ -1013,19 +1277,13 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
                         vertical: isMobile ? 1.5 : 2,
                       ),
                       decoration: BoxDecoration(
-                        color: match.isOngoingNow
-                            ? const Color(0xFFE50914).withOpacity(0.2)
-                            : Colors.white.withOpacity(0.08),
+                        color: topBadgeBg,
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
-                        match.isOngoingNow
-                            ? (match.score.isNotEmpty && match.score != 'VS' && match.score != '-'
-                                ? 'LIVE ${match.score}'
-                                : 'LIVE ${match.liveMinuteLabel}')
-                            : match.time,
+                        topBadgeText,
                         style: TextStyle(
-                          color: match.isOngoingNow ? const Color(0xFFE50914) : const Color(0xFF38BDF8),
+                          color: topBadgeFg,
                           fontSize: isMobile ? 9.5 : 10,
                           fontWeight: FontWeight.bold,
                         ),
@@ -1049,9 +1307,9 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
                   children: [
                     Expanded(
                       child: Text(
-                        match.isOngoingNow ? '🔴 Đang trực tiếp' : 'Full HD • BLV Tiếng Việt',
+                        footerText,
                         style: TextStyle(
-                          color: match.isOngoingNow ? const Color(0xFFE50914) : const Color(0xFF737373),
+                          color: footerColor,
                           fontSize: isMobile ? 9.5 : 10,
                           fontWeight: FontWeight.w600,
                         ),
@@ -1060,8 +1318,8 @@ class NetflixHomeScreenState extends State<NetflixHomeScreen> {
                       ),
                     ),
                     Icon(
-                      Icons.play_circle_fill_rounded,
-                      color: Colors.white70,
+                      footerIcon,
+                      color: footerIconColor,
                       size: isMobile ? 14 : 16,
                     ),
                   ],

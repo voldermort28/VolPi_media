@@ -59,6 +59,22 @@ const iptvService = require("./services/iptvService");
 const authService = require("./services/authService");
 const gdriveService = require("./services/gdriveService");
 const telegramService = require("./services/telegramService");
+const domainManager = require("./services/domainManagerService");
+const footballScheduleService = require("./services/footballScheduleService");
+
+// Register scraper cache-clear hooks with Smart Domain Auto-Healer (avoids circular requires)
+domainManager.registerScraperCacheClear("xoilac", () => { xoilacScraper.clearCache(); footballScheduleService.clearCache(); });
+domainManager.registerScraperCacheClear("socolive", () => socoliveScraper.clearCache());
+domainManager.registerScraperCacheClear("gavang", () => gavangScraper.clearCache());
+domainManager.registerScraperCacheClear("vebo", () => veboScraper.clearCache());
+domainManager.registerScraperCacheClear("vlxx", () => vlxxScraper.clearCache());
+domainManager.registerScraperCacheClear("viet69", () => viet69Scraper.clearCache());
+domainManager.registerScraperCacheClear("xnhau", () => xnhauScraper.clearCache());
+domainManager.registerScraperCacheClear("qmh", () => qmhScraper.clearCache());
+domainManager.registerScraperCacheClear("heoav", () => heoavScraper.clearCache());
+domainManager.registerScraperCacheClear("phe69", () => phe69Scraper.clearCache());
+domainManager.registerScraperCacheClear("yumei", () => yumeiScraper.clearCache());
+footballScheduleService.registerXoilacFinishedProvider(xoilacScraper.getRecentFinishedMatches);
 
 const app = express();
 const PORT = process.env.PORT || 7000;
@@ -974,8 +990,16 @@ app.get("/api/config", authService.requireAuth, (req, res) => {
 
 app.post("/api/config", authService.requireAuth, (req, res) => {
   try {
-    const { xoilacBaseUrl, vlxxBaseUrl, viet69BaseUrl, xnhauBaseUrl, qmhBaseUrl, heoavBaseUrl, phe69BaseUrl, yumeiBaseUrl, socoliveBaseUrl, gavangBaseUrl, veboBaseUrl } = req.body;
-    const saved = config.saveConfig({ xoilacBaseUrl, vlxxBaseUrl, viet69BaseUrl, xnhauBaseUrl, qmhBaseUrl, heoavBaseUrl, phe69BaseUrl, yumeiBaseUrl, socoliveBaseUrl, gavangBaseUrl, veboBaseUrl });
+    const {
+      xoilacBaseUrl, vlxxBaseUrl, viet69BaseUrl, xnhauBaseUrl, qmhBaseUrl,
+      heoavBaseUrl, phe69BaseUrl, yumeiBaseUrl, socoliveBaseUrl, gavangBaseUrl, veboBaseUrl,
+      autoHealDomains, remoteDomainFeedUrl,
+    } = req.body;
+    const saved = config.saveConfig({
+      xoilacBaseUrl, vlxxBaseUrl, viet69BaseUrl, xnhauBaseUrl, qmhBaseUrl,
+      heoavBaseUrl, phe69BaseUrl, yumeiBaseUrl, socoliveBaseUrl, gavangBaseUrl, veboBaseUrl,
+      autoHealDomains, remoteDomainFeedUrl,
+    });
     if (saved) {
       xoilacScraper.clearCache();
       socoliveScraper.clearCache();
@@ -988,6 +1012,7 @@ app.post("/api/config", authService.requireAuth, (req, res) => {
       heoavScraper.clearCache();
       phe69Scraper.clearCache();
       yumeiScraper.clearCache();
+      footballScheduleService.clearCache();
       logoCache.clear();
       vlxxPosterCache.clear();
       yumeiPosterCache.clear();
@@ -996,6 +1021,66 @@ app.post("/api/config", authService.requireAuth, (req, res) => {
     return res.status(500).json({ success: false, message: "Không thể lưu cấu hình" });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ============================================================================
+// FOOTBALL HOME SCHEDULES (Vietnam Time GMT+7: MU 10 upcoming, Next Rounds, 10h Finished)
+// ============================================================================
+app.get("/api/football/home-schedules", async (req, res) => {
+  try {
+    const force = req.query.force === "1" || req.query.refresh === "1";
+    const data = await footballScheduleService.getHomeSchedules({ forceRefresh: force });
+    return res.json({ success: true, ...data });
+  } catch (err) {
+    console.error("[API] /api/football/home-schedules error:", err.message);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================================
+// SMART DOMAIN AUTO-HEALER ADMIN ENDPOINTS
+// ============================================================================
+app.get("/api/domains/health", authService.requireAuth, (req, res) => {
+  return res.json({ success: true, ...domainManager.getHealthSnapshot() });
+});
+
+app.post("/api/domains/scan", authService.requireAuth, async (req, res) => {
+  try {
+    const forceHeal = !!(req.body && req.body.forceHeal);
+    const snapshot = await domainManager.scanAll({ allowHeal: true, forceHeal });
+    return res.json({ success: true, ...snapshot });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/domains/heal/:siteKey", authService.requireAuth, async (req, res) => {
+  try {
+    const siteKey = String(req.params.siteKey || "").trim().toLowerCase();
+    if (!domainManager.SITES[siteKey]) {
+      return res.status(400).json({ success: false, error: "Nguồn không hợp lệ" });
+    }
+    const result = await domainManager.healSite(siteKey, { force: true });
+    const snapshot = domainManager.getHealthSnapshot();
+    return res.json({ success: true, result, ...snapshot });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/domains/candidates", authService.requireAuth, (req, res) => {
+  try {
+    const { siteKey, candidates, autoHealDomains, remoteDomainFeedUrl } = req.body || {};
+    if (siteKey && Array.isArray(candidates)) {
+      domainManager.updateCandidates(siteKey, candidates);
+    }
+    if (typeof autoHealDomains === "boolean" || typeof remoteDomainFeedUrl === "string") {
+      config.saveConfig({ autoHealDomains, remoteDomainFeedUrl });
+    }
+    return res.json({ success: true, ...domainManager.getHealthSnapshot() });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 
@@ -2201,6 +2286,7 @@ process.on("uncaughtException", (err) => {
 });
 
 app.listen(PORT, "0.0.0.0", () => {
+  domainManager.startMonitor(30 * 60 * 1000);
   console.log("\n======================================================");
   console.log("🚀 Stremio Addon Server running on port " + PORT);
   console.log("🌐 Web Dashboard:   http://localhost:" + PORT + "/");

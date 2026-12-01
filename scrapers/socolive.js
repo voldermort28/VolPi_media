@@ -1,6 +1,7 @@
 const axios = require('axios');
 const cheerio = require('cheerio');
 const config = require('../config');
+const domainManager = require('../services/domainManagerService');
 
 let resolvedBaseUrl = null;
 
@@ -342,6 +343,17 @@ async function getLiveMatches() {
     }
 
     if (!res || !res.data) {
+      const healedOrigin = await domainManager.tryRecoverOnError('socolive');
+      if (healedOrigin) {
+        try {
+          const retry = await fetchDomain(healedOrigin, 5500);
+          res = retry.res;
+          workingDomain = retry.domain;
+        } catch (e) {}
+      }
+    }
+
+    if (!res || !res.data) {
       lastCacheTime = Date.now() - 45000; // Cooldown 15s khi toàn bộ domain đều lỗi để không treo request tiếp theo
       throw new Error(`Không thể kết nối tới bất kỳ domain SocoLive nào (${primaryUrl})`);
     }
@@ -358,6 +370,10 @@ async function getLiveMatches() {
     }
 
     const currentBaseUrl = resolvedBaseUrl || workingDomain;
+    if (currentBaseUrl !== primaryUrl) {
+      domainManager.reportRedirect('socolive', currentBaseUrl, res.data).catch(() => {});
+    }
+    domainManager.harvestMirrors('socolive', res.data, currentBaseUrl);
     const $ = cheerio.load(res.data);
     const matches = [];
 

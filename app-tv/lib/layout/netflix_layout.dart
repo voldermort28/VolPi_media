@@ -25,6 +25,15 @@ import '../widgets/tv_focusable_card.dart';
 import '../widgets/update_dialog.dart';
 import '../widgets/exit_confirm_dialog.dart';
 
+enum _AppTab {
+  home,
+  xoilac,
+  footballAggregate,
+  anime,
+  iptv,
+  music,
+}
+
 class NetflixLayout extends StatefulWidget {
   final ApiService apiService;
 
@@ -35,12 +44,50 @@ class NetflixLayout extends StatefulWidget {
 }
 
 class _NetflixLayoutState extends State<NetflixLayout> {
+  // Cờ bật/tắt tab Xôi Lạc TV (tạm ẩn vì Trang chủ đã sắp xếp đầy đủ theo Category giải đấu)
+  static const bool kShowXoilacTab = false;
+
+  static const List<_AppTab> _visibleTabs = kShowXoilacTab
+      ? [
+          _AppTab.home,
+          _AppTab.xoilac,
+          _AppTab.footballAggregate,
+          _AppTab.anime,
+          _AppTab.iptv,
+          _AppTab.music,
+        ]
+      : [
+          _AppTab.home,
+          _AppTab.footballAggregate,
+          _AppTab.anime,
+          _AppTab.iptv,
+          _AppTab.music,
+        ];
+
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  int _currentTabIndex = 0; // 0: Home, 1: Xoilac, 2: Tổng Hợp Bóng Đá, 3: Anime, 4: IPTV, 5: Nghe Nhạc
+  int _currentTabIndex = 0;
   // LRU danh sách các tab đang giữ trong RAM: Android TV tối đa 2 tab (giải phóng ngay tab cũ chống OOM)
   final List<int> _mountedTabOrder = [0];
   Timer? _startupSyncTimer;
-  Timer? _startupUpdateTimer;
+
+  _AppTab get _currentTab => _visibleTabs[_currentTabIndex.clamp(0, _visibleTabs.length - 1)];
+
+  List<Map<String, dynamic>> get _navMenuItems => _visibleTabs.map((tab) {
+        switch (tab) {
+          case _AppTab.home:
+            return {'icon': Icons.home_rounded, 'label': 'Trang chủ'};
+          case _AppTab.xoilac:
+            return {'icon': Icons.sports_soccer_rounded, 'label': 'Xôi Lạc TV'};
+          case _AppTab.footballAggregate:
+            return {'icon': Icons.sports_rounded, 'label': 'Tổng Hợp Bóng Đá'};
+          case _AppTab.anime:
+            return {'icon': Icons.auto_awesome_rounded, 'label': 'Anime & Phim'};
+          case _AppTab.iptv:
+            return {'icon': Icons.live_tv_rounded, 'label': 'Truyền Hình (IPTV)'};
+          case _AppTab.music:
+            return {'icon': Icons.music_note_rounded, 'label': 'Nghe Nhạc'};
+        }
+      }).toList();
 
   // Tab GlobalKeys to trigger reloads from Header bar
   final GlobalKey<NetflixHomeScreenState> _homeKey = GlobalKey<NetflixHomeScreenState>();
@@ -52,23 +99,19 @@ class _NetflixLayoutState extends State<NetflixLayout> {
 
   bool _isRefreshingHeader = false;
 
-  // TV Remote navigation FocusNodes for sidebar (7 tabs + Refresh + Update + V1 switch + Profile = 11)
-  final List<FocusNode> _sidebarFocusNodes = List.generate(11, (_) => FocusNode());
+  // TV Remote navigation FocusNodes for sidebar (visible tabs + Search + Refresh + Update + Profile)
+  final List<FocusNode> _sidebarFocusNodes = List.generate(_visibleTabs.length + 4, (_) => FocusNode());
   final FocusScopeNode _contentFocusScopeNode = FocusScopeNode();
   final Map<int, FocusNode> _lastContentFocusPerTab = {};
 
   @override
   void initState() {
     super.initState();
-    // Trì hoãn các tác vụ nền 2.5-4s sau khi màn hình chính lên hình để tránh tranh chấp CPU/RAM lúc mở app TV
+    // Trì hoãn đồng bộ nền 2.5s sau khi màn hình chính lên hình để tránh tranh chấp CPU/RAM lúc mở app TV.
+    // Không tự bật popup cập nhật khi mở app; người dùng tự kiểm tra bằng nút "Cập nhật ứng dụng".
     _startupSyncTimer = Timer(const Duration(milliseconds: 2500), () {
       if (mounted) {
         SyncService.init(widget.apiService.baseUrl);
-      }
-    });
-    _startupUpdateTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) {
-        _checkOtaUpdate(silent: true);
       }
     });
   }
@@ -76,7 +119,6 @@ class _NetflixLayoutState extends State<NetflixLayout> {
   @override
   void dispose() {
     _startupSyncTimer?.cancel();
-    _startupUpdateTimer?.cancel();
     for (final node in _sidebarFocusNodes) {
       node.dispose();
     }
@@ -200,8 +242,8 @@ class _NetflixLayoutState extends State<NetflixLayout> {
     }
 
     // 2. Chuyển trực tiếp vào điểm đón chuẩn của Tab hiện tại
-    switch (_currentTabIndex) {
-      case 0: // Trang chủ: Thẻ nội dung đầu tiên trên Home
+    switch (_currentTab) {
+      case _AppTab.home: // Trang chủ: Thẻ nội dung đầu tiên trên Home
         final homeState = _homeKey.currentState;
         if (homeState != null && homeState.mounted) {
           final firstNode = homeState.firstCardFocusNode;
@@ -212,7 +254,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         }
         break;
 
-      case 1: // Xôi Lạc TV: Trận bóng đầu tiên
+      case _AppTab.xoilac: // Xôi Lạc TV: Trận bóng đầu tiên
         final xoilacState = _xoilacKey.currentState;
         if (xoilacState != null && xoilacState.mounted) {
           final firstNode = xoilacState.firstMatchFocusNode;
@@ -223,7 +265,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         }
         break;
 
-      case 2: // Tổng Hợp Bóng Đá: Trận bóng đầu tiên
+      case _AppTab.footballAggregate: // Tổng Hợp Bóng Đá: Trận bóng đầu tiên
         final aggregateState = _footballAggregateKey.currentState;
         if (aggregateState != null && aggregateState.mounted) {
           final firstNode = aggregateState.firstMatchFocusNode;
@@ -234,7 +276,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         }
         break;
 
-      case 3: // Anime & Phim: Thẻ "PHÁT NGAY" trên Billboard
+      case _AppTab.anime: // Anime & Phim: Thẻ "PHÁT NGAY" trên Billboard
         final animeState = _animeKey.currentState;
         if (animeState != null && animeState.mounted) {
           final playNode = animeState.billboardPlayFocusNode;
@@ -245,7 +287,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         }
         break;
 
-      case 4: // Truyền hình IPTV: Kênh truyền hình đầu tiên
+      case _AppTab.iptv: // Truyền hình IPTV: Kênh truyền hình đầu tiên
         final iptvState = _iptvKey.currentState;
         if (iptvState != null && iptvState.mounted) {
           final firstNode = iptvState.firstChannelCardFocusNode;
@@ -256,7 +298,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         }
         break;
 
-      case 5: // Nghe Nhạc: Thẻ đầu tiên của Music
+      case _AppTab.music: // Nghe Nhạc: Thẻ đầu tiên của Music
         final musicState = _musicKey.currentState;
         if (musicState != null && musicState.mounted) {
           final firstNode = musicState.firstCardFocusNode;
@@ -309,23 +351,23 @@ class _NetflixLayoutState extends State<NetflixLayout> {
 
     try {
       SyncService.syncFull(widget.apiService.baseUrl);
-      switch (_currentTabIndex) {
-        case 0:
+      switch (_currentTab) {
+        case _AppTab.home:
           await _homeKey.currentState?.refresh();
           break;
-        case 1:
+        case _AppTab.xoilac:
           await _xoilacKey.currentState?.reloadMatches();
           break;
-        case 2:
+        case _AppTab.footballAggregate:
           await _footballAggregateKey.currentState?.reloadMatches();
           break;
-        case 3:
+        case _AppTab.anime:
           await _animeKey.currentState?.refresh();
           break;
-        case 4:
+        case _AppTab.iptv:
           await _iptvKey.currentState?.refresh();
           break;
-        case 5:
+        case _AppTab.music:
           await _musicKey.currentState?.refresh();
           break;
       }
@@ -363,24 +405,28 @@ class _NetflixLayoutState extends State<NetflixLayout> {
     // Compact mobile (iPhone & Android Phone): Top header + 1-hand Bottom Navigation Bar + Drawer
     final bool isPhoneMode = screenWidth < 700;
     final bool isDrawerMode = Platform.isIOS || screenWidth < 750;
+    final bool isMusicTab = _currentTab == _AppTab.music;
 
-    // Map 6 tabs <-> 5 bottom nav items (Home, Xôi Lạc/Bóng đá, Anime, IPTV, Nhạc)
+    // Map visible tabs <-> 5 bottom nav items (Trang chủ, Bóng đá, Anime, IPTV, Nhạc)
     int bottomNavIndex() {
-      switch (_currentTabIndex) {
-        case 0:
+      switch (_currentTab) {
+        case _AppTab.home:
           return 0;
-        case 1:
-        case 2:
+        case _AppTab.xoilac:
+        case _AppTab.footballAggregate:
           return 1;
-        case 3:
+        case _AppTab.anime:
           return 2;
-        case 4:
+        case _AppTab.iptv:
           return 3;
-        case 5:
+        case _AppTab.music:
           return 4;
-        default:
-          return 0;
       }
+    }
+
+    int tabIndexFor(_AppTab target) {
+      final i = _visibleTabs.indexOf(target);
+      return i >= 0 ? i : 0;
     }
 
     return PopScope(
@@ -394,13 +440,13 @@ class _NetflixLayoutState extends State<NetflixLayout> {
           return;
         }
 
-        if (_currentTabIndex == 5 && (_musicKey.currentState?.handleBackNavigation() ?? false)) {
+        if (isMusicTab && (_musicKey.currentState?.handleBackNavigation() ?? false)) {
           return;
         }
 
         final sidebarHasFocus = _sidebarFocusNodes.any((n) => n.hasFocus);
         if (!sidebarHasFocus && !isDrawerMode) {
-          _sidebarFocusNodes[_currentTabIndex].requestFocus();
+          _sidebarFocusNodes[_currentTabIndex.clamp(0, _visibleTabs.length - 1)].requestFocus();
           return;
         }
 
@@ -433,8 +479,14 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                   selectedFontSize: 10.5,
                   unselectedFontSize: 10,
                   onTap: (navIdx) {
-                    const map = [0, 1, 3, 4, 5];
-                    _selectTab(map[navIdx]);
+                    final targets = [
+                      _AppTab.home,
+                      kShowXoilacTab ? _AppTab.xoilac : _AppTab.footballAggregate,
+                      _AppTab.anime,
+                      _AppTab.iptv,
+                      _AppTab.music,
+                    ];
+                    _selectTab(tabIndexFor(targets[navIdx]));
                   },
                   items: const [
                     BottomNavigationBarItem(icon: Icon(Icons.home_rounded, size: 22), label: 'Trang chủ'),
@@ -454,7 +506,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                     Expanded(
                       child: _buildIndexedTabContent(),
                     ),
-                    if (_currentTabIndex != 5) _buildGlobalMiniPlayer(),
+                    if (!isMusicTab) _buildGlobalMiniPlayer(),
                   ],
                 )
               : Stack(
@@ -478,7 +530,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                                     if (primary != null) {
                                       _lastContentFocusPerTab[_currentTabIndex] = primary;
                                     }
-                                    _sidebarFocusNodes[_currentTabIndex].requestFocus();
+                                    _sidebarFocusNodes[_currentTabIndex.clamp(0, _visibleTabs.length - 1)].requestFocus();
                                   }
                                   return KeyEventResult.handled;
                                 }
@@ -490,7 +542,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                               ),
                             ),
                           ),
-                          if (_currentTabIndex != 5) _buildGlobalMiniPlayer(),
+                          if (!isMusicTab) _buildGlobalMiniPlayer(),
                         ],
                       ),
                     ),
@@ -502,6 +554,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                       bottom: 0,
                       child: NetflixSidebar(
                         selectedIndex: _currentTabIndex,
+                        menuItems: _navMenuItems,
                         focusNodes: _sidebarFocusNodes,
                         isRefreshing: _isRefreshingHeader,
                         onSearchPressed: _openGlobalSearch,
@@ -644,91 +697,69 @@ class _NetflixLayoutState extends State<NetflixLayout> {
     );
   }
 
+  Widget _buildTabWidget(_AppTab tab, bool isActive) {
+    switch (tab) {
+      case _AppTab.home:
+        return NetflixHomeScreen(
+          key: _homeKey,
+          apiService: widget.apiService,
+          onNavigateTab: _selectTab,
+        );
+      case _AppTab.xoilac:
+        return FootballScreen(
+          key: _xoilacKey,
+          apiService: widget.apiService,
+          source: 'xoilac',
+          title: 'Xôi Lạc TV',
+          isActive: isActive,
+        );
+      case _AppTab.footballAggregate:
+        return FootballAggregateScreen(
+          key: _footballAggregateKey,
+          apiService: widget.apiService,
+          title: 'Tổng Hợp Bóng Đá',
+          isActive: isActive,
+        );
+      case _AppTab.anime:
+        return NetflixAnimeScreen(
+          key: _animeKey,
+          apiService: widget.apiService,
+          isActive: isActive,
+          onNavigateTab: _selectTab,
+        );
+      case _AppTab.iptv:
+        return IptvScreen(
+          key: _iptvKey,
+          apiService: widget.apiService,
+          isActive: isActive,
+        );
+      case _AppTab.music:
+        return MusicScreen(
+          key: _musicKey,
+          apiService: widget.apiService,
+          isActive: isActive,
+        );
+    }
+  }
+
   // =========================================================================
   // SHARED INDEXED TAB CONTENT (LRU-CAPPED TO PREVENT ANDROID TV OOM)
   // =========================================================================
   Widget _buildIndexedTabContent() {
-    if (!_mountedTabOrder.contains(_currentTabIndex)) {
-      _mountedTabOrder.add(_currentTabIndex);
+    final safeIdx = _currentTabIndex.clamp(0, _visibleTabs.length - 1);
+    if (!_mountedTabOrder.contains(safeIdx)) {
+      _mountedTabOrder.add(safeIdx);
     }
     return IndexedStack(
-      index: _currentTabIndex,
+      index: safeIdx,
       children: [
-        // Tab 0: Netflix Home (Horizontal Carousels)
-        ExcludeFocus(
-          excluding: _currentTabIndex != 0,
-          child: _mountedTabOrder.contains(0)
-              ? NetflixHomeScreen(
-                  key: _homeKey,
-                  apiService: widget.apiService,
-                  onNavigateTab: _selectTab,
-                )
-              : const SizedBox.shrink(),
-        ),
-
-        // Tab 1: Xôi Lạc TV
-        ExcludeFocus(
-          excluding: _currentTabIndex != 1,
-          child: _mountedTabOrder.contains(1)
-              ? FootballScreen(
-                  key: _xoilacKey,
-                  apiService: widget.apiService,
-                  source: 'xoilac',
-                  title: 'Xôi Lạc TV',
-                  isActive: _currentTabIndex == 1,
-                )
-              : const SizedBox.shrink(),
-        ),
-
-        // Tab 2: Tổng Hợp Bóng Đá
-        ExcludeFocus(
-          excluding: _currentTabIndex != 2,
-          child: _mountedTabOrder.contains(2)
-              ? FootballAggregateScreen(
-                  key: _footballAggregateKey,
-                  apiService: widget.apiService,
-                  title: 'Tổng Hợp Bóng Đá',
-                  isActive: _currentTabIndex == 2,
-                )
-              : const SizedBox.shrink(),
-        ),
-
-        // Tab 3: Anime & Phim
-        ExcludeFocus(
-          excluding: _currentTabIndex != 3,
-          child: _mountedTabOrder.contains(3)
-              ? NetflixAnimeScreen(
-                  key: _animeKey,
-                  apiService: widget.apiService,
-                  isActive: _currentTabIndex == 3,
-                  onNavigateTab: _selectTab,
-                )
-              : const SizedBox.shrink(),
-        ),
-
-        // Tab 4: Truyền Hình (IPTV)
-        ExcludeFocus(
-          excluding: _currentTabIndex != 4,
-          child: _mountedTabOrder.contains(4)
-              ? IptvScreen(
-                  key: _iptvKey,
-                  apiService: widget.apiService,
-                  isActive: _currentTabIndex == 4,
-                )
-              : const SizedBox.shrink(),
-        ),
-
-        // Tab 5: Nghe Nhạc
-        ExcludeFocus(
-          excluding: _currentTabIndex != 5,
-          child: _mountedTabOrder.contains(5)
-              ? MusicScreen(
-                  key: _musicKey,
-                  apiService: widget.apiService,
-                  isActive: _currentTabIndex == 5,
-                )
-              : const SizedBox.shrink(),
-        ),
+        for (int i = 0; i < _visibleTabs.length; i++)
+          ExcludeFocus(
+            excluding: safeIdx != i,
+            child: _mountedTabOrder.contains(i)
+                ? _buildTabWidget(_visibleTabs[i], safeIdx == i)
+                : const SizedBox.shrink(),
+          ),
       ],
     );
   }
@@ -737,15 +768,10 @@ class _NetflixLayoutState extends State<NetflixLayout> {
   // MOBILE TOP BAR (HAMBURGER BUTTON + LOGO + TITLE + PROFILE)
   // =========================================================================
   Widget _buildMobileHeader() {
-    final titles = [
-      'Trang chủ',
-      'Xôi Lạc TV',
-      'Tổng Hợp Bóng Đá',
-      'Anime & Phim',
-      'Truyền Hình (IPTV)',
-      'Nghe Nhạc',
-    ];
-    final currentTitle = _currentTabIndex < titles.length ? titles[_currentTabIndex] : 'VolPi Media';
+    final items = _navMenuItems;
+    final currentTitle = _currentTabIndex < items.length
+        ? items[_currentTabIndex]['label'] as String
+        : 'VolPi Media';
 
     return Container(
       height: 48,
@@ -847,14 +873,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
   // MOBILE SLIDE-OUT DRAWER
   // =========================================================================
   Widget _buildMobileDrawer() {
-    final menuItems = [
-      {'icon': Icons.home_rounded, 'label': 'Trang chủ'},
-      {'icon': Icons.sports_soccer_rounded, 'label': 'Xôi Lạc TV'},
-      {'icon': Icons.sports_rounded, 'label': 'Tổng Hợp Bóng Đá'},
-      {'icon': Icons.auto_awesome_rounded, 'label': 'Anime & Phim'},
-      {'icon': Icons.live_tv_rounded, 'label': 'Truyền Hình (IPTV)'},
-      {'icon': Icons.music_note_rounded, 'label': 'Nghe Nhạc'},
-    ];
+    final menuItems = _navMenuItems;
 
     return Drawer(
       backgroundColor: const Color(0xFF141414),

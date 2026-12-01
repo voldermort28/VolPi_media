@@ -1,10 +1,10 @@
 {
-  "version": "2.2.55",
-  "build": 121,
-  "tag_name": "v2.2.55",
-  "changelog": "• VolPi Media v2.2.55 (Tối Ưu Chống Lag & Văng App Android TV + Cập Nhật Nguồn):\n- Chống tràn RAM & văng app Android TV: Bật largeHeap, tắt Impeller trên Android TV để tránh crash GPU box yếu, tự xả cache ảnh khi thiếu RAM, giới hạn số tab giữ trong bộ nhớ (LRU tối đa 2 tab) và giảm bộ đệm ảnh tối ưu cho TV.\n- Mượt mà khi mở app & chuyển trang: Đưa toàn bộ quá trình parse/sắp xếp Bóng đá & hơn 1.400 kênh IPTV sang luồng nền (Isolate), tối ưu RegExp cho model, giãn tải đồng bộ/OTA khi khởi động.\n- Tối ưu hiển thị GPU: Ảo hóa danh sách dọc Trang chủ, gỡ các lớp RepaintBoundary/AnimatedContainer thừa, bổ sung giới hạn kích thước cache ảnh cho toàn bộ ảnh nền và trình phát nhạc.\n- Cập nhật hệ thống nguồn: Chuyển thẳng 5 tên miền mới (Xoilac, Gà Vàng, Về Bờ, Xnhau, QMH) và dọn 3 nguồn IPTV chết/trùng lặp.",
+  "version": "2.2.56",
+  "build": 122,
+  "tag_name": "v2.2.56",
+  "changelog": "• VolPi Media v2.2.56 (Home Theo Giải Đấu, Lịch 10 Trận MU & Vòng Tiếp Theo Giờ VN + Fix Live Nghỉ Giữa Giờ + Smart Auto-Heal Domain):\n- Trang chủ bóng đá theo từng Category giải đấu (giống bộ lọc Xôi Lạc): Đang thi đấu trực tiếp, Manchester United, Tâm điểm, Việt Nam & V-League, Ngoại Hạng Anh, Cúp C1, La Liga, Serie A, Bundesliga, Các trận khác & Trận đấu đã kết thúc (trong 10 giờ qua). Phần Phim & Anime giữ nguyên hoàn toàn.\n- Lịch thi đấu thông minh chuẩn Giờ Việt Nam (GMT+7): Mục Manchester United tự hiển thị lịch 10 trận tương lai nếu ngày đó không đá; mọi giải đấu không có trận trong ngày tự hiển thị lịch thi đấu vòng tiếp theo.\n- Tạm ẩn tab Xôi Lạc (dễ bật lại bằng cờ cấu hình), bỏ bảng popup tự động thông báo cập nhật lúc mở app (giữ nguyên nút Cập nhật thủ công).\n- Sửa công thức thời gian trận Đang thi đấu trực tiếp: cộng đủ 15 phút nghỉ giữa giờ & bù giờ, hiển thị chuẩn \"Nghỉ giữa giờ\" và trừ 15 phút cho Hiệp 2.\n- Backend Smart Domain Auto-Healer 4 tầng: tự lưu redirect 301/302, tự thu thập mirror dự phòng, quét định kỳ 30 phút và tự phục hồi domain chết có kiểm chứng nội dung.",
   "apkUrl": "https://stremio.laboon.vn/download/VolPi-Media-AndroidTV.apk",
   "ipaUrl": "https://stremio.laboon.vn/download/VolPi-Media-iOS.ipa",
   "macosUrl": "https://stremio.laboon.vn/download/VolPi-Media-macOS.zip",
-  "published_at": "2026-12-01T07:04:06Z"
+  "published_at": "2026-12-01T16:36:00Z"
 }

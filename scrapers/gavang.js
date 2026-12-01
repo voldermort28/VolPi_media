@@ -1,10 +1,12 @@
 const axios = require('axios');
 const cheerio = require('cheerio');
 const config = require('../config');
+const domainManager = require('../services/domainManagerService');
 
 let resolvedBaseUrl = null;
 
 const CANDIDATE_DOMAINS = [
+  'https://gavang.info',
   'https://gavang3.tv',
   'https://gavangtv11.top',
   'https://gavang21.tv',
@@ -13,7 +15,7 @@ const CANDIDATE_DOMAINS = [
 
 function getBaseUrl() {
   if (resolvedBaseUrl) return resolvedBaseUrl;
-  return config.getConfig().gavangBaseUrl || 'https://gavang3.tv';
+  return config.getConfig().gavangBaseUrl || 'https://gavang.info';
 }
 
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -227,6 +229,7 @@ async function getLiveMatches() {
     };
 
     let res = null;
+    const initialBase = baseUrl;
     try {
       const primary = await fetchGavangApi(baseUrl, 5000);
       res = primary.res;
@@ -235,11 +238,33 @@ async function getLiveMatches() {
     } catch (primaryErr) {
       const backups = CANDIDATE_DOMAINS.filter((d) => d !== baseUrl);
       if (backups.length > 0) {
-        const winner = await Promise.any(backups.map((d) => fetchGavangApi(d, 6000)));
-        res = winner.res;
-        baseUrl = winner.domain;
-        resolvedBaseUrl = baseUrl;
+        try {
+          const winner = await Promise.any(backups.map((d) => fetchGavangApi(d, 6000)));
+          res = winner.res;
+          baseUrl = winner.domain;
+          resolvedBaseUrl = baseUrl;
+        } catch (aggErr) {
+          const healed = await domainManager.tryRecoverOnError('gavang');
+          if (healed) {
+            const retry = await fetchGavangApi(healed, 6000);
+            res = retry.res;
+            baseUrl = retry.domain;
+            resolvedBaseUrl = baseUrl;
+          } else {
+            throw aggErr;
+          }
+        }
       }
+    }
+
+    if (res && res.request && res.request.res && res.request.res.responseUrl) {
+      try {
+        const fo = new URL(res.request.res.responseUrl).origin;
+        if (fo) resolvedBaseUrl = fo;
+      } catch (e) {}
+    }
+    if (resolvedBaseUrl && resolvedBaseUrl !== initialBase) {
+      domainManager.reportRedirect('gavang', resolvedBaseUrl, res ? res.data : null).catch(() => {});
     }
 
     if (res && res.data && res.data.success && Array.isArray(res.data.data)) {

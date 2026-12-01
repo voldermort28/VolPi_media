@@ -1,20 +1,25 @@
 const axios = require('axios');
 const cheerio = require('cheerio');
 const config = require('../config');
+const domainManager = require('../services/domainManagerService');
 
 let resolvedBaseUrl = null;
 
 function getBaseUrl() {
   if (resolvedBaseUrl) return resolvedBaseUrl;
-  return config.getConfig().qmhBaseUrl || 'https://qmhphimsex.com';
+  return config.getConfig().qmhBaseUrl || 'https://qmhsexzq.com';
 }
 
-function updateResolvedBaseUrl(url) {
+function updateResolvedBaseUrl(url, sampleData = null) {
   if (!url) return;
   try {
     const u = new URL(url);
     if (u.origin && u.origin !== 'null' && !u.origin.includes('about:blank')) {
+      const prev = resolvedBaseUrl || config.getConfig().qmhBaseUrl;
       resolvedBaseUrl = u.origin;
+      if (prev && u.origin !== prev) {
+        domainManager.reportRedirect('qmh', u.origin, sampleData).catch(() => {});
+      }
     }
   } catch (e) {}
 }
@@ -38,13 +43,26 @@ client.interceptors.request.use((req) => {
 client.interceptors.response.use(
   (response) => {
     if (response.request && response.request.res && response.request.res.responseUrl) {
-      updateResolvedBaseUrl(response.request.res.responseUrl);
+      updateResolvedBaseUrl(response.request.res.responseUrl, response.data);
+    }
+    if (response.status === 200 && typeof response.data === 'string') {
+      domainManager.harvestMirrors('qmh', response.data, resolvedBaseUrl || getBaseUrl());
     }
     return response;
   },
-  (error) => {
+  async (error) => {
     if (error.response && error.response.request && error.response.request.res && error.response.request.res.responseUrl) {
       updateResolvedBaseUrl(error.response.request.res.responseUrl);
+    }
+    const status = error.response ? error.response.status : 0;
+    if (error.config && !error.config._domainHealed && (!status || status >= 500)) {
+      const healedOrigin = await domainManager.tryRecoverOnError('qmh');
+      if (healedOrigin) {
+        resolvedBaseUrl = healedOrigin;
+        error.config._domainHealed = true;
+        error.config.baseURL = healedOrigin;
+        return client.request(error.config);
+      }
     }
     return Promise.reject(error);
   }

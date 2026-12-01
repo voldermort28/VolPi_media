@@ -22,6 +22,9 @@ class MatchModel {
   final int matchTimestamp;
   final String source;
   final String score;
+  final bool isScheduleOnly;
+  final String roundLabel;
+  final bool isFinishedFlag;
 
   // Pre-compiled RegExp & lookup tables (allocated once, not per-match or per-sort comparison)
   static final RegExp _prefixRe = RegExp(r'^(xoilac|socolive|gavang|vebo):');
@@ -71,6 +74,9 @@ class MatchModel {
     this.matchTimestamp = 0,
     this.source = '',
     this.score = '',
+    this.isScheduleOnly = false,
+    this.roundLabel = '',
+    this.isFinishedFlag = false,
   });
 
   factory MatchModel.fromJson(Map<String, dynamic> json) {
@@ -449,6 +455,14 @@ class MatchModel {
         : (int.tryParse(json['matchTimestamp']?.toString() ?? '') ?? 0);
 
     final String score = json['score'] ?? (json['scores'] != null && json['scores'] is Map ? '${json['scores']['home'] ?? 0} - ${json['scores']['away'] ?? 0}' : '');
+    final bool isScheduleOnly = json['isScheduleOnly'] == true;
+    final String roundLabel = json['roundLabel']?.toString() ?? '';
+    final String lowerTimeAndScore = '$time $score'.toLowerCase();
+    final bool isFinishedFlag = json['isFinished'] == true ||
+        lowerTimeAndScore.contains('hết giờ') ||
+        lowerTimeAndScore.contains('kết thúc') ||
+        lowerTimeAndScore.contains('ft ') ||
+        lowerTimeAndScore.endsWith('ft');
 
     return MatchModel(
       id: id,
@@ -462,92 +476,214 @@ class MatchModel {
       awayLogo: awayLogo,
       poster: json['poster'] ?? json['background'] ?? '',
       description: desc,
-      isVietnam: isVn && !esportsDetected,
-      isMuFavorite: isMu && !esportsDetected && !isLowerOrWomenLeague,
+      isVietnam: (isVn || json['isVietnam'] == true) && !esportsDetected,
+      isMuFavorite: (isMu || json['isMuFavorite'] == true) && !esportsDetected && !isLowerOrWomenLeague,
       isFavorite: isFavoriteMatch,
       isFamous: isFamousMatch,
       isMajorLeague: isMajorLeague,
       isHot: isHotMatch,
       isEsports: esportsDetected,
       favoriteBadgeText: badgeText,
-      isLive: live,
+      isLive: !isScheduleOnly && !isFinishedFlag && live,
       matchTimestamp: ts,
       source: detectedSource,
       score: score,
+      isScheduleOnly: isScheduleOnly,
+      roundLabel: roundLabel,
+      isFinishedFlag: isFinishedFlag,
     );
   }
 
-  /// Parses match kickoff time into local DateTime (cached per instance).
+  /// Current time in Vietnam (GMT+7) regardless of device timezone.
+  static DateTime nowVietnam() => DateTime.now().toUtc().add(const Duration(hours: 7));
+
+  /// Converts a UTC epoch ms timestamp into Vietnam (GMT+7) DateTime fields (stored as UTC DateTime).
+  static DateTime toVietnamDateTime(int epochMs) =>
+      DateTime.fromMillisecondsSinceEpoch(epochMs, isUtc: true).add(const Duration(hours: 7));
+
+  static String _pad2(int n) => n < 10 ? '0$n' : '$n';
+
+  /// Formats a UTC epoch ms timestamp as Vietnam time: "HH:mm - dd/MM".
+  static String formatVietnamKickoff(int epochMs) {
+    if (epochMs <= 0) return '';
+    final vn = toVietnamDateTime(epochMs);
+    return '${_pad2(vn.hour)}:${_pad2(vn.minute)} - ${_pad2(vn.day)}/${_pad2(vn.month)}';
+  }
+
+  /// Kickoff time formatted strictly in Vietnam time (GMT+7).
+  String get vietnamTimeLabel {
+    if (matchTimestamp > 0) {
+      return formatVietnamKickoff(matchTimestamp);
+    }
+    return time;
+  }
+
+  /// Parses match kickoff time into UTC DateTime (cached per instance, interpreting scraped strings as GMT+7).
   DateTime? get matchStartTime {
     if (_startTimeComputed) return _cachedStartTime;
     _startTimeComputed = true;
 
-    // 1. Try parsing time string with date: e.g. "22:55 - 04.10" or "22:55 04/10"
+    // 1. Prefer exact UTC epoch timestamp from backend when available
+    if (matchTimestamp > 0) {
+      _cachedStartTime = DateTime.fromMillisecondsSinceEpoch(matchTimestamp, isUtc: true);
+      return _cachedStartTime;
+    }
+
+    final vnNow = nowVietnam();
+
+    // 2. Try parsing time string with date (Vietnam GMT+7): e.g. "22:55 - 04.10" or "22:55 04/10"
     final m = _dateTimeRe.firstMatch(time);
     if (m != null) {
       final hour = int.parse(m.group(1)!);
       final min = int.parse(m.group(2)!);
       final day = int.parse(m.group(3)!);
       final month = int.parse(m.group(4)!);
-      final now = DateTime.now();
-      int year = now.year;
-      if (now.month == 12 && month == 1) year++;
-      _cachedStartTime = DateTime(year, month, day, hour, min);
+      int year = vnNow.year;
+      if (vnNow.month == 12 && month == 1) year++;
+      _cachedStartTime = DateTime.utc(year, month, day, hour, min).subtract(const Duration(hours: 7));
       return _cachedStartTime;
     }
 
-    // 2. Try parsing time string with only hour:minute: e.g. "22:55"
+    // 3. Try parsing time string with only hour:minute (Vietnam GMT+7): e.g. "22:55"
     final mTime = _timeOnlyRe.firstMatch(time);
     if (mTime != null) {
       final hour = int.parse(mTime.group(1)!);
       final min = int.parse(mTime.group(2)!);
-      final now = DateTime.now();
-      _cachedStartTime = DateTime(now.year, now.month, now.day, hour, min);
-      return _cachedStartTime;
-    }
-
-    // 3. Fallback to matchTimestamp
-    if (matchTimestamp > 0) {
-      _cachedStartTime = DateTime.fromMillisecondsSinceEpoch(matchTimestamp);
+      _cachedStartTime = DateTime.utc(vnNow.year, vnNow.month, vnNow.day, hour, min).subtract(const Duration(hours: 7));
       return _cachedStartTime;
     }
 
     return null;
   }
 
-  /// Calculates elapsed minutes since kickoff. Returns null if start time is unknown.
-  int? get elapsedMinutes {
-    final start = matchStartTime;
-    if (start == null) return null;
-    return DateTime.now().difference(start).inMinutes;
+  /// Returns true if the match kickoff falls on today's date in Vietnam (GMT+7), or is live right now.
+  bool get isTodayVietnam {
+    if (isOngoingNow) return true;
+    final startUtc = matchStartTime;
+    if (startUtc == null) return !isScheduleOnly;
+    final vnStart = startUtc.add(const Duration(hours: 7));
+    final vnNow = nowVietnam();
+    return vnStart.year == vnNow.year && vnStart.month == vnNow.month && vnStart.day == vnNow.day;
   }
 
-  /// Returns true if the match is currently ongoing (within 90 mins of kickoff, or live within 110 mins).
+  /// Calculates elapsed minutes since kickoff (UTC-accurate, immune to device timezone).
+  int? get elapsedMinutes {
+    final startUtc = matchStartTime;
+    if (startUtc == null) return null;
+    return DateTime.now().toUtc().difference(startUtc).inMinutes;
+  }
+
+  /// Returns true if the match is currently ongoing:
+  /// 45' H1 + 15' halftime + 45' H2 + ~13' total stoppage = 118m (or 145m when source marks isLive for extra time/penalties).
   bool get isOngoingNow {
+    if (isScheduleOnly || isFinishedFlag) return false;
     final elapsed = elapsedMinutes;
     if (elapsed == null) return isLive;
-    // Between -5 min (countdown to kickoff) and 95 min (match in progress), or isLive up to 110 min
-    if (elapsed >= -5 && elapsed <= (isLive ? 110 : 95)) {
-      return true;
-    }
-    return false;
+    return elapsed >= -5 && elapsed <= (isLive ? 145 : 118);
   }
 
-  /// Returns true if the match started > 100-115 min ago (already finished / 2 tiếng trước)
+  /// Returns true if the match has finished (> 120m from kickoff, or > 150m if marked live, or explicitly marked finished).
   bool get isFinishedMatch {
+    if (isFinishedFlag) return true;
+    if (isScheduleOnly) return false;
     final elapsed = elapsedMinutes;
     if (elapsed == null) return false;
-    return elapsed > (isLive ? 115 : 100);
+    return elapsed > (isLive ? 150 : 120);
   }
 
-  /// Human-readable match minute label, e.g. "Phút 45'", "Hiệp 2", or "TRỰC TIẾP"
+  /// Returns true if the match finished within the last 10 hours (kickoff <= 12 hours ago = 120m match + 600m window).
+  bool get isFinishedWithin10Hours {
+    if (!isFinishedMatch) return false;
+    final elapsed = elapsedMinutes;
+    if (elapsed == null) return false;
+    return elapsed >= 90 && elapsed <= 720;
+  }
+
+  /// Human-readable match minute label accurately accounting for the 15-minute halftime break.
   String get liveMinuteLabel {
     final elapsed = elapsedMinutes;
     if (elapsed == null || elapsed < 0) return 'TRỰC TIẾP';
     if (elapsed <= 45) return "Phút $elapsed'";
-    if (elapsed <= 60) return "Hiệp 2";
-    if (elapsed <= 90) return "Phút $elapsed'";
+    if (elapsed <= 48) return "Phút 45+'";
+    if (elapsed <= 62) return 'Nghỉ giữa giờ';
+    if (elapsed <= 107) return "Phút ${elapsed - 15}'";
     return "Phút 90+'";
+  }
+
+  /// Shared league category classifier matching the filters from FootballScreen (Xôi Lạc).
+  bool matchesLeagueCategory(String categoryId) {
+    if (categoryId == 'mu') return isMuFavorite;
+    if (categoryId == 'major') {
+      return !isFinishedMatch &&
+          (isFamous || isVietnam || isFavorite || isHot || isPremierLeagueOrC1);
+    }
+    if (categoryId == 'live') return isOngoingNow && !isFinishedMatch;
+    if (categoryId == 'finished') return isFinishedMatch;
+
+    final l = league.toLowerCase();
+    if (categoryId == 'vietnam') {
+      return isVietnam ||
+          l.contains('v-league') ||
+          l.contains('vleague') ||
+          l.contains('v.league') ||
+          l.contains('việt nam');
+    }
+    if (categoryId == 'epl') {
+      if (l.contains('ngoại hạng anh') ||
+          l.contains('english premier league') ||
+          l.contains('epl')) {
+        return true;
+      }
+      if (l.contains('premier league') || l.contains('ngoại hạng')) {
+        return !_nonEnglishPlCountries.any((c) => l.contains(c));
+      }
+      if (l.contains('premier') && (l.contains('anh') || l.contains('england'))) {
+        return true;
+      }
+      return false;
+    }
+    if (categoryId == 'c1') {
+      final bool isOtherConfederation = l.contains('caf') ||
+          l.contains('africa') ||
+          l.contains('châu phi') ||
+          l.contains('concacaf') ||
+          l.contains('bắc mỹ') ||
+          l.contains('afc') ||
+          l.contains('châu á') ||
+          l.contains('ofc') ||
+          l.contains('nữ') ||
+          l.contains('women') ||
+          l.contains('u19') ||
+          l.contains('u21') ||
+          l.contains('youth');
+      if (isOtherConfederation) return false;
+      return l.contains('uefa champions') ||
+          l.contains('cúp c1') ||
+          l.contains('c1 châu âu') ||
+          l.contains('ucl') ||
+          l.contains('champions league') ||
+          _c1Re.hasMatch(l);
+    }
+    if (categoryId == 'laliga') {
+      return (l.contains('la liga') || l.contains('laliga') || l.contains('tây ban nha')) &&
+          !l.contains('hạng 2') &&
+          !l.contains('segunda');
+    }
+    if (categoryId == 'seriea') {
+      return (l.contains('serie a') ||
+              l.contains('vđqg ý') ||
+              l.contains('italia') ||
+              l.contains('vđqg italia')) &&
+          !l.contains('serie b') &&
+          !l.contains('hạng 2');
+    }
+    if (categoryId == 'bundesliga') {
+      return (l.contains('bundesliga') || l.contains('vđqg đức')) &&
+          !l.contains('bundesliga 2') &&
+          !l.contains('2. bundesliga') &&
+          !l.contains('hạng 2');
+    }
+    return false;
   }
 
   /// Returns true if this match belongs to Premier League (Ngoại Hạng Anh) or UEFA Champions League (Cúp C1)

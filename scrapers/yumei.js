@@ -1,6 +1,7 @@
 const axios = require('axios');
 const cheerio = require('cheerio');
 const config = require('../config');
+const domainManager = require('../services/domainManagerService');
 
 function getBaseUrl() {
   return config.getConfig().yumeiBaseUrl || 'https://yumei-anime.com';
@@ -108,13 +109,36 @@ async function fetchPage(path) {
 
   try {
     const baseUrl = getBaseUrl();
-    const res = await axios.get(`${baseUrl}${path}`, {
-      headers: {
-        'User-Agent': USER_AGENT,
-      },
-      timeout: 12000,
-    });
+    let res;
+    try {
+      res = await axios.get(`${baseUrl}${path}`, {
+        headers: {
+          'User-Agent': USER_AGENT,
+        },
+        timeout: 12000,
+        maxRedirects: 5,
+      });
+    } catch (primaryErr) {
+      const healedOrigin = await domainManager.tryRecoverOnError('yumei');
+      if (!healedOrigin) throw primaryErr;
+      res = await axios.get(`${healedOrigin}${path}`, {
+        headers: {
+          'User-Agent': USER_AGENT,
+        },
+        timeout: 12000,
+        maxRedirects: 5,
+      });
+    }
+    if (res.request && res.request.res && res.request.res.responseUrl) {
+      try {
+        const fo = new URL(res.request.res.responseUrl).origin;
+        if (fo && fo !== baseUrl) {
+          domainManager.reportRedirect('yumei', fo, res.data).catch(() => {});
+        }
+      } catch (e) {}
+    }
     const html = String(res.data);
+    domainManager.harvestMirrors('yumei', html, baseUrl);
     const rsc = extractAllDataFromHtml(html);
     const data = { html, rsc };
     cache.set(cacheKey, { data, time: Date.now() });

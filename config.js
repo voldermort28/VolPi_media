@@ -16,6 +16,8 @@ const DEFAULT_CONFIG = {
   phe69BaseUrl: "https://phe69.shop",
   yumeiBaseUrl: "https://yumei-anime.com",
   autoCleanCache: true,
+  autoHealDomains: true,
+  remoteDomainFeedUrl: "",
 };
 
 const URL_KEYS = [
@@ -45,6 +47,12 @@ function normalizeUrl(val, fallback) {
 
 let currentConfig = { ...DEFAULT_CONFIG };
 
+function atomicWriteJson(filePath, data) {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+  fs.renameSync(tmpPath, filePath);
+}
+
 function loadConfig() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
@@ -53,6 +61,9 @@ function loadConfig() {
       for (const key of URL_KEYS) {
         merged[key] = normalizeUrl(data[key], DEFAULT_CONFIG[key]);
       }
+      merged.autoCleanCache = typeof data.autoCleanCache === "boolean" ? data.autoCleanCache : DEFAULT_CONFIG.autoCleanCache;
+      merged.autoHealDomains = typeof data.autoHealDomains === "boolean" ? data.autoHealDomains : DEFAULT_CONFIG.autoHealDomains;
+      merged.remoteDomainFeedUrl = typeof data.remoteDomainFeedUrl === "string" ? data.remoteDomainFeedUrl.trim() : "";
       currentConfig = merged;
     } else {
       saveConfig(DEFAULT_CONFIG);
@@ -77,8 +88,14 @@ function saveConfig(newConfig = {}) {
     if (typeof newConfig.autoCleanCache === "boolean") {
       updated.autoCleanCache = newConfig.autoCleanCache;
     }
+    if (typeof newConfig.autoHealDomains === "boolean") {
+      updated.autoHealDomains = newConfig.autoHealDomains;
+    }
+    if (typeof newConfig.remoteDomainFeedUrl === "string") {
+      updated.remoteDomainFeedUrl = newConfig.remoteDomainFeedUrl.trim();
+    }
     currentConfig = updated;
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(currentConfig, null, 2), "utf8");
+    atomicWriteJson(CONFIG_FILE, currentConfig);
     return true;
   } catch (err) {
     console.error("Error saving config:", err.message);
@@ -97,4 +114,6 @@ module.exports = {
   getConfig,
   saveConfig,
   loadConfig,
+  URL_KEYS,
+  DEFAULT_CONFIG,
 };

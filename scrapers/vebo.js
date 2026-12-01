@@ -1,12 +1,13 @@
 const axios = require('axios');
 const cheerio = require('cheerio');
 const config = require('../config');
+const domainManager = require('../services/domainManagerService');
 
 let resolvedBaseUrl = null;
 
 function getBaseUrl() {
   if (resolvedBaseUrl) return resolvedBaseUrl;
-  return config.getConfig().veboBaseUrl || 'https://vebozbn.cc';
+  return config.getConfig().veboBaseUrl || 'https://vebozcb.cc';
 }
 
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -215,7 +216,7 @@ function parseVeboMatchItem($, el, hotIdsSet = new Set()) {
   const statusVal = $card.attr('data-status') || '';
   // 1: upcoming, 2: 1st half, 3: halftime, 4: 2nd half, 5: extra, -1: finished
   const isLive = statusVal === '2' || statusVal === '3' || statusVal === '4' || statusVal === '5' || cardClass.includes('is-live');
-  const isFinished = statusVal === '-1' || (ts > 0 && !isLive && (Date.now() - ts) > 115 * 60 * 1000);
+  const isFinished = statusVal === '-1' || (ts > 0 && !isLive && (Date.now() - ts) > 120 * 60 * 1000);
 
   const homeTeam = $card.find('.gmd-home_team p').text().trim();
   const awayTeam = $card.find('.gmd-away_team p').text().trim();
@@ -313,14 +314,42 @@ async function getLiveMatches() {
     console.error('Vebo filter/hot fetch error:', err.message);
   }
 
-  // 2. Fetch Homepage to get all matches
+  // 2. Fetch Homepage to get all matches (with auto-redirect persistence & self-healing)
   try {
-    const homeRes = await axios.get(baseUrl, {
-      headers: {
-        'User-Agent': USER_AGENT,
-      },
-      timeout: 10000,
-    });
+    let activeBase = baseUrl;
+    let homeRes;
+    try {
+      homeRes = await axios.get(activeBase, {
+        headers: {
+          'User-Agent': USER_AGENT,
+        },
+        timeout: 10000,
+        maxRedirects: 5,
+      });
+    } catch (primaryErr) {
+      const healedOrigin = await domainManager.tryRecoverOnError('vebo');
+      if (!healedOrigin) throw primaryErr;
+      activeBase = healedOrigin;
+      resolvedBaseUrl = healedOrigin;
+      homeRes = await axios.get(healedOrigin, {
+        headers: {
+          'User-Agent': USER_AGENT,
+        },
+        timeout: 10000,
+        maxRedirects: 5,
+      });
+    }
+
+    if (homeRes.request && homeRes.request.res && homeRes.request.res.responseUrl) {
+      try {
+        const fo = new URL(homeRes.request.res.responseUrl).origin;
+        if (fo) resolvedBaseUrl = fo;
+      } catch (e) {}
+    }
+    if (resolvedBaseUrl && resolvedBaseUrl !== baseUrl) {
+      domainManager.reportRedirect('vebo', resolvedBaseUrl, homeRes.data).catch(() => {});
+    }
+    domainManager.harvestMirrors('vebo', homeRes.data, resolvedBaseUrl || activeBase);
 
     const $ = cheerio.load(homeRes.data);
     $('.match-football-item').each((_, el) => {

@@ -1,12 +1,14 @@
 const axios = require('axios');
 const cheerio = require('cheerio');
 const config = require('../config');
+const domainManager = require('../services/domainManagerService');
 
 let resolvedBaseUrl = null;
+const recentMatchesMemory = new Map(); // Lưu trận đã thấy (tối đa 14h) phục vụ hàng Đã kết thúc 10h
 
 function getBaseUrl() {
   if (resolvedBaseUrl) return resolvedBaseUrl;
-  return config.getConfig().xoilacBaseUrl || 'https://xoilaczzw.cc';
+  return config.getConfig().xoilacBaseUrl || 'https://xoilaczhz.cc';
 }
 
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -322,15 +324,31 @@ async function getLiveMatches() {
   }
 
   try {
-    const baseUrl = getBaseUrl();
-    const res = await axios.get(baseUrl, {
-      headers: {
-        'User-Agent': USER_AGENT,
-        'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
-      },
-      timeout: 10000,
-      maxRedirects: 5,
-    });
+    let baseUrl = getBaseUrl();
+    let res;
+    try {
+      res = await axios.get(baseUrl, {
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
+        },
+        timeout: 10000,
+        maxRedirects: 5,
+      });
+    } catch (primaryErr) {
+      const healedOrigin = await domainManager.tryRecoverOnError('xoilac');
+      if (!healedOrigin) throw primaryErr;
+      baseUrl = healedOrigin;
+      resolvedBaseUrl = healedOrigin;
+      res = await axios.get(healedOrigin, {
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
+        },
+        timeout: 10000,
+        maxRedirects: 5,
+      });
+    }
 
     if (res.request && res.request.res && res.request.res.responseUrl) {
       try {
@@ -340,6 +358,10 @@ async function getLiveMatches() {
     }
 
     const currentBaseUrl = resolvedBaseUrl || baseUrl;
+    if (resolvedBaseUrl && resolvedBaseUrl !== baseUrl) {
+      domainManager.reportRedirect('xoilac', resolvedBaseUrl, res.data).catch(() => {});
+    }
+    domainManager.harvestMirrors('xoilac', res.data, currentBaseUrl);
     const $ = cheerio.load(res.data);
     const matches = [];
     const seenSlugs = new Set();
@@ -453,19 +475,23 @@ async function getLiveMatches() {
 
         const timeParsed = parseXoilacTime(time, statusText);
 
-        // STRICT FILTER 4: Expired / Ended match filtering (within 90-105m)
-        if (timeParsed.isFinished) return;
-
+        // STRICT FILTER 4: Retain finished matches within 10 hours of finish (~12h from kickoff)
+        let matchIsFinished = !!timeParsed.isFinished;
         if (timeParsed.ts > 0) {
           const now = Date.now();
           const elapsedMin = (now - timeParsed.ts) / (60 * 1000);
           if (elapsedMin > 0) {
-            // If match started > 105m ago (1h45m - ended 90 mins):
-            // Drop non-live matches. If marked live (delays/penalties), allow up to 135m max.
-            if (elapsedMin > (timeParsed.isLive ? 135 : 105)) {
+            // Standard match: 45m H1 + 15m HT + 45m H2 + ~15m stoppage = 120m (150m if site marks live)
+            if (elapsedMin > (timeParsed.isLive ? 150 : 120)) {
+              matchIsFinished = true;
+            }
+            // Drop matches finished more than 10 hours ago (> 12h since kickoff)
+            if (elapsedMin > 720) {
               return;
             }
           }
+        } else if (matchIsFinished) {
+          return;
         }
 
         // Tham chiếu trực tiếp tab "Trận Hot" của Xôi Lạc (data-hot="1" hoặc nguồn hot filter)
@@ -496,7 +522,8 @@ async function getLiveMatches() {
         const timeStr = time ? `[${time}] ` : '';
         matchObj.title = `${prefix}${timeStr}${fullTitle} (${league})`;
 
-        matchObj.isLive = timeParsed.isLive;
+        matchObj.isLive = !matchIsFinished && timeParsed.isLive;
+        matchObj.isFinished = matchIsFinished;
         matchObj.matchTimestamp = timeParsed.ts;
 
         seenSlugs.add(matchSlug);
@@ -524,18 +551,33 @@ async function getLiveMatches() {
     // 2. Parse Homepage (Live / ongoing matches)
     parseCheerioCards($, false);
 
-    // Helper to identify matches currently ongoing within 90 mins
+    // Helper to identify matches currently ongoing (45p H1 + 15p HT + 45p H2 + ~13p stoppage = 118m; 145m if isLive)
     const isOngoingMatch = (m) => {
+      if (m.isFinished) return false;
       if (!m.matchTimestamp) return !!m.isLive;
       const elapsed = (Date.now() - m.matchTimestamp) / (60 * 1000);
-      return elapsed >= -5 && elapsed <= (m.isLive ? 110 : 95);
+      return elapsed >= -5 && elapsed <= (m.isLive ? 145 : 118);
     };
 
     const isFinishedMatch = (m) => {
+      if (m.isFinished) return true;
       if (!m.matchTimestamp) return false;
       const elapsed = (Date.now() - m.matchTimestamp) / (60 * 1000);
-      return elapsed > (m.isLive ? 115 : 100);
+      return elapsed > (m.isLive ? 150 : 120);
     };
+
+    // Remember all seen matches (14h rolling window) so recently finished matches remain available for 10h
+    const nowMs = Date.now();
+    for (const m of matches) {
+      if (m.matchTimestamp > 0) {
+        recentMatchesMemory.set(m.slug, { ...m, seenAt: nowMs });
+      }
+    }
+    for (const [k, v] of recentMatchesMemory.entries()) {
+      if (nowMs - (v.matchTimestamp || v.seenAt || 0) > 14 * 60 * 60 * 1000) {
+        recentMatchesMemory.delete(k);
+      }
+    }
 
     // Helper functions for ranking
     const isGrassLeague = (m) => {
@@ -756,8 +798,28 @@ async function getMatchStreams(slug) {
   return streams;
 }
 
+function getRecentFinishedMatches(hours = 10) {
+  const now = Date.now();
+  const windowMs = hours * 60 * 60 * 1000;
+  const durationMs = 120 * 60 * 1000;
+  const out = [];
+  for (const m of recentMatchesMemory.values()) {
+    if (!m || !m.matchTimestamp) continue;
+    const elapsedMin = (now - m.matchTimestamp) / (60 * 1000);
+    const finished = m.isFinished || elapsedMin > (m.isLive ? 150 : 120);
+    if (!finished) continue;
+    const sinceFinished = now - (m.matchTimestamp + durationMs);
+    if (sinceFinished >= -30 * 60 * 1000 && sinceFinished <= windowMs) {
+      out.push({ ...m, isFinished: true, isLive: false });
+    }
+  }
+  out.sort((a, b) => (b.matchTimestamp || 0) - (a.matchTimestamp || 0));
+  return out;
+}
+
 module.exports = {
   getLiveMatches,
+  getRecentFinishedMatches,
   searchMatches,
   getMatchDetails,
   getMatchStreams,

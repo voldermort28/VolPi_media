@@ -574,6 +574,68 @@
 
       </div>
 
+      <!-- Smart Domain Auto-Healer Panel -->
+      <div class="bg-slate-900/70 rounded-xl p-4 sm:p-5 border border-emerald-500/25 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold text-emerald-400 flex items-center gap-2">
+              <i data-lucide="shield-check" class="w-4 h-4"></i>
+              <span>Smart Domain Auto-Healer (Tự Động Cập Nhật Domain 4 Tầng)</span>
+            </h3>
+            <p class="text-xs text-slate-400 mt-0.5">
+              Tự động lưu 301/302 redirect xuống config, thu thập mirror dự phòng từ HTML khi trang còn sống, quét định kỳ 30 phút và tự phục hồi có kiểm chứng nội dung.
+            </p>
+          </div>
+          <div class="flex items-center gap-3">
+            <label class="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
+              <input type="checkbox" id="chk-auto-heal-domains" checked class="w-4 h-4 rounded accent-emerald-500 cursor-pointer">
+              <span>Bật tự động phục hồi</span>
+            </label>
+            <button type="button" onclick="scanAndHealAllDomains()" id="btn-scan-heal-all" class="bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 font-bold py-2 px-3.5 rounded-lg text-xs border border-emerald-500/40 flex items-center gap-1.5 transition cursor-pointer">
+              <i data-lucide="radar" class="w-3.5 h-3.5"></i>
+              <span>Quét & Tự Phục Hồi Ngay</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div class="space-y-2">
+            <label class="block text-xs font-medium text-slate-300">Remote Domain Feed JSON URL (tùy chọn — ví dụ GitHub Gist raw):</label>
+            <input type="text" id="input-remote-feed-url" placeholder="https://gist.githubusercontent.com/.../domains.json"
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono">
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <select id="select-heal-site" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500">
+                <option value="xoilac">Xôi Lạc TV</option>
+                <option value="socolive">Socolive TV</option>
+                <option value="gavang">Gà Vàng TV</option>
+                <option value="vebo">Về Bờ TV</option>
+                <option value="vlxx">VLXX</option>
+                <option value="viet69">Viet69</option>
+                <option value="xnhau">xNhau</option>
+                <option value="qmh">QMH Phim</option>
+                <option value="heoav">HeoAV</option>
+                <option value="phe69">Phe69</option>
+                <option value="yumei">Yumei Anime</option>
+              </select>
+              <button type="button" onclick="healSelectedSite()" id="btn-heal-single" class="bg-slate-800 hover:bg-emerald-600/30 text-emerald-300 border border-slate-700 hover:border-emerald-500 font-semibold py-1.5 px-3 rounded-lg text-xs transition cursor-pointer">
+                🔄 Tự tìm domain mới cho nguồn này
+              </button>
+              <span id="domain-last-scan" class="text-[11px] text-slate-400 ml-auto">Chưa quét</span>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-slate-300">Nhật ký tự động đổi domain gần đây:</span>
+              <button type="button" onclick="loadDomainHealth()" class="text-[11px] text-sky-400 hover:underline cursor-pointer">Làm mới trạng thái</button>
+            </div>
+            <div id="domain-audit-log" class="bg-slate-950/90 border border-slate-800 rounded-lg p-2.5 max-h-28 overflow-y-auto text-[11px] font-mono text-slate-400 space-y-1">
+              <div>Đang tải trạng thái sức khỏe domain...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Save & Test All Buttons -->
       <div class="pt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800">
         <span class="text-xs text-slate-400">Tự động xóa cache và cập nhật tức thì cho toàn bộ thiết bị.</span>
@@ -998,6 +1060,12 @@
           if (document.getElementById('input-qmh-domain') && data.config.qmhBaseUrl) {
             document.getElementById('input-qmh-domain').value = data.config.qmhBaseUrl;
           }
+          if (document.getElementById('chk-auto-heal-domains') && typeof data.config.autoHealDomains === 'boolean') {
+            document.getElementById('chk-auto-heal-domains').checked = data.config.autoHealDomains;
+          }
+          if (document.getElementById('input-remote-feed-url') && typeof data.config.remoteDomainFeedUrl === 'string') {
+            document.getElementById('input-remote-feed-url').value = data.config.remoteDomainFeedUrl;
+          }
         }
 
         if (data.matchesCount !== undefined) {
@@ -1118,6 +1186,8 @@
       const heoavBaseUrl = document.getElementById('input-heoav-domain') ? document.getElementById('input-heoav-domain').value.trim() : '';
       const phe69BaseUrl = document.getElementById('input-phe69-domain') ? document.getElementById('input-phe69-domain').value.trim() : '';
       const qmhBaseUrl = document.getElementById('input-qmh-domain') ? document.getElementById('input-qmh-domain').value.trim() : '';
+      const autoHealDomains = document.getElementById('chk-auto-heal-domains') ? document.getElementById('chk-auto-heal-domains').checked : true;
+      const remoteDomainFeedUrl = document.getElementById('input-remote-feed-url') ? document.getElementById('input-remote-feed-url').value.trim() : '';
       const saveBtn = document.getElementById('btn-save-config');
 
       saveBtn.disabled = true;
@@ -1139,6 +1209,8 @@
             qmhBaseUrl: qmhBaseUrl,
             heoavBaseUrl: heoavBaseUrl,
             phe69BaseUrl: phe69BaseUrl,
+            autoHealDomains: autoHealDomains,
+            remoteDomainFeedUrl: remoteDomainFeedUrl,
           }),
         });
         const data = await res.json();
@@ -1332,8 +1404,130 @@
       window.location.href = "/login";
     }
 
+    function renderDomainHealth(data) {
+      if (!data || !data.sites) return;
+      if (document.getElementById('chk-auto-heal-domains') && typeof data.autoHealDomains === 'boolean') {
+        document.getElementById('chk-auto-heal-domains').checked = data.autoHealDomains;
+      }
+      if (document.getElementById('input-remote-feed-url') && typeof data.remoteDomainFeedUrl === 'string') {
+        document.getElementById('input-remote-feed-url').value = data.remoteDomainFeedUrl;
+      }
+      const lastScanEl = document.getElementById('domain-last-scan');
+      if (lastScanEl) {
+        lastScanEl.textContent = data.lastFullScanAt
+          ? 'Quét gần nhất: ' + new Date(data.lastFullScanAt).toLocaleTimeString('vi-VN')
+          : 'Chưa quét nền';
+      }
+
+      Object.values(data.sites).forEach((s) => {
+        const inputEl = document.getElementById('input-' + s.key + '-domain');
+        if (inputEl && s.currentUrl) inputEl.value = s.currentUrl;
+        const badgeEl = document.getElementById(s.key + '-status-badge');
+        if (!badgeEl) return;
+
+        if (s.status === 'HEALTHY') {
+          badgeEl.className = 'text-xs px-2 py-0.5 rounded font-medium bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
+          badgeEl.textContent = '🟢 Live (' + (s.latencyMs || 0) + 'ms)';
+        } else if (s.status === 'REDIRECTED' || s.status === 'HEALED') {
+          badgeEl.className = 'text-xs px-2 py-0.5 rounded font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40';
+          badgeEl.textContent = (s.status === 'HEALED' ? '🛡️ Đã tự cứu' : '🟡 Đã đổi mới') + ' (' + (s.latencyMs || 0) + 'ms)';
+        } else if (s.status === 'BLOCKED_CF') {
+          badgeEl.className = 'text-xs px-2 py-0.5 rounded font-medium bg-amber-500/20 text-amber-300 border border-amber-500/40';
+          badgeEl.textContent = '🟠 Cloudflare 403';
+        } else if (s.status === 'DEAD') {
+          badgeEl.className = 'text-xs px-2 py-0.5 rounded font-medium bg-rose-500/20 text-rose-400 border border-rose-500/40';
+          badgeEl.textContent = '🔴 Die: ' + (s.error || 'Lỗi').slice(0, 22);
+        }
+      });
+
+      const logEl = document.getElementById('domain-audit-log');
+      if (logEl) {
+        const logs = Array.isArray(data.auditLog) ? data.auditLog : [];
+        if (logs.length === 0) {
+          logEl.innerHTML = '<div class="text-slate-500">Chưa có sự kiện tự động đổi domain nào. Hệ thống đang giám sát mỗi 30 phút.</div>';
+        } else {
+          logEl.innerHTML = '';
+          logs.slice(0, 15).forEach((entry) => {
+            const row = document.createElement('div');
+            const t = entry.at ? new Date(entry.at).toLocaleString('vi-VN') : '';
+            row.className = 'text-emerald-300/90';
+            row.textContent = `[${t}] ${entry.label}: ${entry.oldUrl} → ${entry.newUrl} (${entry.method})`;
+            logEl.appendChild(row);
+          });
+        }
+      }
+    }
+
+    async function loadDomainHealth() {
+      try {
+        const res = await fetch('/api/domains/health');
+        const data = await res.json();
+        if (data.success) renderDomainHealth(data);
+      } catch (e) {}
+    }
+
+    async function scanAndHealAllDomains() {
+      const btn = document.getElementById('btn-scan-heal-all');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span>Đang quét 11 nguồn...</span>';
+      }
+      try {
+        const res = await fetch('/api/domains/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forceHeal: true }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          renderDomainHealth(data);
+          showToast('Hoàn tất quét thông minh', 'Đã kiểm tra & tự động cập nhật các nguồn chuyển hướng / phục hồi mirror khả dụng.', true);
+        } else {
+          showToast('Lỗi quét', data.error || 'Không thể quét domain', false);
+        }
+      } catch (err) {
+        showToast('Lỗi', err.message, false);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i data-lucide="radar" class="w-3.5 h-3.5"></i><span>Quét & Tự Phục Hồi Ngay</span>';
+          if (window.lucide) lucide.createIcons();
+        }
+      }
+    }
+
+    async function healSelectedSite() {
+      const sel = document.getElementById('select-heal-site');
+      const btn = document.getElementById('btn-heal-single');
+      const siteKey = sel ? sel.value : 'xoilac';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Đang dò mirror...';
+      }
+      try {
+        const res = await fetch('/api/domains/heal/' + encodeURIComponent(siteKey), { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+          renderDomainHealth(data);
+          if (data.result && data.result.healed) {
+            showToast('Phục hồi thành công!', `Đã cập nhật ${siteKey} sang ${data.result.newUrl}`, true);
+          } else {
+            showToast('Chưa tìm thấy mirror mới', (data.result && data.result.reason) || 'Không có mirror khả dụng', false);
+          }
+        }
+      } catch (err) {
+        showToast('Lỗi', err.message, false);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '🔄 Tự tìm domain mới cho nguồn này';
+        }
+      }
+    }
+
     // Run on start
     fetchStatus();
+    loadDomainHealth();
     loadLiveMatches();
     loadIptvSummary();
   </script>

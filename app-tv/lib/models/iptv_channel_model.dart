@@ -242,32 +242,33 @@ class IptvChannelModel {
     return (DateTime.now().millisecondsSinceEpoch - epoch) ~/ 60000;
   }
 
-  /// Returns true if the sports match started > 100-115 min ago (already finished / 2 tiếng trước),
-  /// or if title explicitly indicates the match has ended ("Hết giờ", "FT", "Kết thúc").
+  /// Returns true if the sports match started > 120m ago (90' + 15' nghỉ giữa giờ + ~15' bù giờ),
+  /// or 150m if marked live, or if title explicitly indicates the match has ended ("Hết giờ", "FT", "Kết thúc").
   bool get isFinishedMatch {
     if (isExplicitlyFinished) return true;
     if (category != 'FOOTBALL' && category != 'OTHER_SPORTS') return false;
     final elapsed = elapsedMinutes;
     if (elapsed == null) return false;
-    return elapsed > (isLive ? 115 : 100);
+    return elapsed > (isLive ? 150 : 120);
   }
 
-  /// Returns true if the sports match is currently ongoing (within 90 mins of kickoff, or live within 110 mins).
+  /// Returns true if the sports match is currently ongoing (45' H1 + 15' HT + 45' H2 + ~13' stoppage = 118m; 145m if isLive).
   bool get isOngoingNow {
     if (category != 'FOOTBALL' && category != 'OTHER_SPORTS') return isLive;
     if (isFinishedMatch) return false;
     final elapsed = elapsedMinutes;
     if (elapsed == null) return isLive;
-    return elapsed >= -5 && elapsed <= (isLive ? 115 : 100);
+    return elapsed >= -5 && elapsed <= (isLive ? 145 : 118);
   }
 
-  /// Human-readable match minute label, e.g. "Phút 45'", "Hiệp 2", or "TRỰC TIẾP"
+  /// Human-readable match minute label accounting for 15-minute halftime break.
   String get liveMinuteLabel {
     final elapsed = elapsedMinutes;
     if (elapsed == null || elapsed < 0) return 'TRỰC TIẾP';
     if (elapsed <= 45) return "Phút $elapsed'";
-    if (elapsed <= 60) return "Hiệp 2";
-    if (elapsed <= 90) return "Phút $elapsed'";
+    if (elapsed <= 48) return "Phút 45+'";
+    if (elapsed <= 62) return 'Nghỉ giữa giờ';
+    if (elapsed <= 107) return "Phút ${elapsed - 15}'";
     return "Phút 90+'";
   }
 

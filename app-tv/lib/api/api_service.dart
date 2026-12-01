@@ -37,6 +37,48 @@ List<MatchModel> _parseAndSortCatalogMatchesIsolate(String rawJson) {
   return [];
 }
 
+class HomeFootballSchedules {
+  final List<MatchModel> muUpcoming;
+  final Map<String, List<MatchModel>> nextRounds;
+  final List<MatchModel> recentFinished;
+
+  const HomeFootballSchedules({
+    this.muUpcoming = const [],
+    this.nextRounds = const {},
+    this.recentFinished = const [],
+  });
+
+  static const HomeFootballSchedules empty = HomeFootballSchedules();
+}
+
+HomeFootballSchedules _parseHomeSchedulesIsolate(String rawJson) {
+  final data = json.decode(rawJson);
+  if (data is! Map) return HomeFootballSchedules.empty;
+
+  List<MatchModel> parseList(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((item) => MatchModel.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  final muUpcoming = parseList(data['muUpcoming']);
+  final recentFinished = parseList(data['recentFinished']);
+  final Map<String, List<MatchModel>> nextRounds = {};
+  if (data['nextRounds'] is Map) {
+    (data['nextRounds'] as Map).forEach((k, v) {
+      nextRounds[k.toString()] = parseList(v);
+    });
+  }
+
+  return HomeFootballSchedules(
+    muUpcoming: muUpcoming,
+    nextRounds: nextRounds,
+    recentFinished: recentFinished,
+  );
+}
+
 List<IptvChannelModel> _parseIptvChannelsIsolate(String rawJson) {
   final data = json.decode(rawJson);
   if (data is List) {
@@ -52,6 +94,8 @@ class ApiService {
   static const String defaultHost = 'https://stremio.laboon.vn';
   final String baseUrl;
   final http.Client _client;
+  HomeFootballSchedules? _homeSchedulesCache;
+  DateTime? _homeSchedulesCachedAt;
 
   ApiService({this.baseUrl = defaultHost, http.Client? client}) : _client = client ?? http.Client();
 
@@ -59,6 +103,32 @@ class ApiService {
 
   void dispose() {
     _client.close();
+  }
+
+  /// Fetches Vietnam-time (GMT+7) upcoming MU 10 matches, next-round league schedules, and 10h recent finished matches.
+  Future<HomeFootballSchedules> getHomeFootballSchedules({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _homeSchedulesCache != null &&
+        _homeSchedulesCachedAt != null &&
+        DateTime.now().difference(_homeSchedulesCachedAt!).inMinutes < 10) {
+      return _homeSchedulesCache!;
+    }
+
+    final url = forceRefresh
+        ? '$baseUrl/api/football/home-schedules?force=1&_t=${DateTime.now().millisecondsSinceEpoch}'
+        : '$baseUrl/api/football/home-schedules';
+
+    try {
+      final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
+      if (res.statusCode == 200) {
+        final rawBody = utf8.decode(res.bodyBytes);
+        final parsed = await compute(_parseHomeSchedulesIsolate, rawBody);
+        _homeSchedulesCache = parsed;
+        _homeSchedulesCachedAt = DateTime.now();
+        return parsed;
+      }
+    } catch (_) {}
+    return _homeSchedulesCache ?? HomeFootballSchedules.empty;
   }
 
   // =========================================================================
