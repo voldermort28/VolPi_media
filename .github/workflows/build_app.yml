@@ -222,7 +222,7 @@ jobs:
 
   build-apple:
     name: Build iOS IPA & macOS App
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Checkout Code
