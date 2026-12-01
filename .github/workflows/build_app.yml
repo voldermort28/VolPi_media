@@ -220,10 +220,9 @@ jobs:
             --data-binary "@app-tv/build/app/outputs/flutter-apk/VolPi-Media-AndroidTV.apk" \
             "https://stremio.laboon.vn/api/upload-release?filename=VolPi-Media-AndroidTV.apk&version=${{ env.CLEAN_VERSION }}" || true
 
-  build-ios:
-    name: Build iOS No-Codesign Payload
+  build-apple:
+    name: Build iOS IPA & macOS App
     runs-on: macos-latest
-    continue-on-error: true
 
     steps:
       - name: Checkout Code
@@ -236,26 +235,59 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Scaffold Platform Wrapper
+      - name: Extract Release Tag
+        working-directory: app-tv
+        run: |
+          RAW_VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | tr -d ' ' | tr -d '\r')
+          CLEAN_VERSION=$(echo $RAW_VERSION | cut -d '+' -f 1)
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+          else
+            RELEASE_TAG="v${CLEAN_VERSION}"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> $GITHUB_ENV
+          echo "CLEAN_VERSION=$CLEAN_VERSION" >> $GITHUB_ENV
+
+      - name: Scaffold iOS & macOS Platform Wrappers
         working-directory: app-tv
         run: |
           cp pubspec.yaml /tmp/pubspec.yaml || true
           cp ios/Runner/Info.plist /tmp/Info.plist || true
           cp ios/Podfile /tmp/Podfile || true
-          mkdir -p /tmp/ios_assets_backup
+          mkdir -p /tmp/ios_assets_backup /tmp/macos_runner_backup
           cp -r ios/Runner/Assets.xcassets/* /tmp/ios_assets_backup/ 2>/dev/null || true
-          flutter create . --platforms=ios --org=com.volpi --project-name=volpi_media
-          mkdir -p ios/Runner/Assets.xcassets
+          cp -r macos/Runner/* /tmp/macos_runner_backup/ 2>/dev/null || true
+
+          flutter create . --platforms=ios,macos --org=com.volpi --project-name=volpi_media
+
+          mkdir -p ios/Runner/Assets.xcassets macos/Runner
           cp -r /tmp/ios_assets_backup/* ios/Runner/Assets.xcassets/ 2>/dev/null || true
+          cp -r /tmp/macos_runner_backup/* macos/Runner/ 2>/dev/null || true
           cp /tmp/Info.plist ios/Runner/Info.plist || true
-          cp /tmp/pubspec.yaml pubspec.yaml || true
           cp /tmp/Podfile ios/Podfile || true
+          cp /tmp/pubspec.yaml pubspec.yaml || true
+
+          # iOS Release signing bypass
           mkdir -p ios/Flutter
           echo "ENABLE_USER_SCRIPT_SANDBOXING=NO" >> ios/Flutter/Release.xcconfig
           echo "DEVELOPMENT_TEAM=ABCDE12345" >> ios/Flutter/Release.xcconfig
           echo "CODE_SIGNING_ALLOWED=NO" >> ios/Flutter/Release.xcconfig
           echo "CODE_SIGNING_REQUIRED=NO" >> ios/Flutter/Release.xcconfig
           echo "CODE_SIGN_IDENTITY=-" >> ios/Flutter/Release.xcconfig
+
+          # macOS Sandbox Network Entitlements & signing bypass
+          /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.client bool true" macos/Runner/DebugProfile.entitlements 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :com.apple.security.network.client true" macos/Runner/DebugProfile.entitlements
+          /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.client bool true" macos/Runner/Release.entitlements 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :com.apple.security.network.client true" macos/Runner/Release.entitlements
+          /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.server bool true" macos/Runner/DebugProfile.entitlements 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :com.apple.security.network.server true" macos/Runner/DebugProfile.entitlements
+          /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.server bool true" macos/Runner/Release.entitlements 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :com.apple.security.network.server true" macos/Runner/Release.entitlements
+
+          mkdir -p macos/Flutter macos/Runner/Configs
+          echo "CODE_SIGNING_ALLOWED=NO" >> macos/Flutter/Release.xcconfig
+          echo "CODE_SIGNING_REQUIRED=NO" >> macos/Flutter/Release.xcconfig
+          echo "CODE_SIGN_IDENTITY=-" >> macos/Flutter/Release.xcconfig
+          echo "CODE_SIGNING_ALLOWED=NO" >> macos/Runner/Configs/Release.xcconfig
+          echo "CODE_SIGNING_REQUIRED=NO" >> macos/Runner/Configs/Release.xcconfig
+          echo "CODE_SIGN_IDENTITY=-" >> macos/Runner/Configs/Release.xcconfig
 
       - name: Get Dependencies
         working-directory: app-tv
@@ -268,24 +300,12 @@ jobs:
           sed -i '' 's/buildSettings = {/buildSettings = {\n\t\t\t\tDEVELOPMENT_TEAM = "ABCDE12345";\n\t\t\t\tCODE_SIGN_STYLE = Manual;\n\t\t\t\tCODE_SIGN_IDENTITY = "-";\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;/g' ios/Runner.xcodeproj/project.pbxproj || true
           flutter build ios --release --no-codesign
 
-      - name: Extract Release Tag
-        working-directory: app-tv
-        run: |
-          RAW_VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | tr -d ' ' | tr -d '\r')
-          CLEAN_VERSION=$(echo $RAW_VERSION | cut -d '+' -f 1)
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            RELEASE_TAG="${{ github.ref_name }}"
-          else
-            RELEASE_TAG="v${CLEAN_VERSION}"
-          fi
-          echo "RELEASE_TAG=$RELEASE_TAG" >> $GITHUB_ENV
-          echo "CLEAN_VERSION=$CLEAN_VERSION" >> $GITHUB_ENV
-
       - name: Create Unsigned IPA Package
         working-directory: app-tv
         run: |
-          APP_PATH=$(find build -name "Runner.app" -type d | head -n 1)
+          APP_PATH=$(find build/ios -name "Runner.app" -type d | head -n 1)
           if [ -n "$APP_PATH" ]; then
+            rm -rf Payload
             mkdir -p Payload
             cp -r "$APP_PATH" Payload/
             zip -r VolPi-Media-iOS.ipa Payload
@@ -295,13 +315,44 @@ jobs:
             exit 1
           fi
 
-      - name: Upload IPA Artifact
+      - name: Build macOS App (Release)
+        working-directory: app-tv
+        run: |
+          sed -i '' 's/ENABLE_USER_SCRIPT_SANDBOXING = YES;/ENABLE_USER_SCRIPT_SANDBOXING = NO;/g' macos/Runner.xcodeproj/project.pbxproj || true
+          sed -i '' 's/CODE_SIGN_IDENTITY = "Apple Development";/CODE_SIGN_IDENTITY = "-";/g' macos/Runner.xcodeproj/project.pbxproj || true
+          sed -i '' 's/buildSettings = {/buildSettings = {\n\t\t\t\tDEVELOPMENT_TEAM = "ABCDE12345";\n\t\t\t\tCODE_SIGN_STYLE = Manual;\n\t\t\t\tCODE_SIGN_IDENTITY = "-";\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;/g' macos/Runner.xcodeproj/project.pbxproj || true
+          flutter build macos --release || (echo "Retrying flutter build macos with verbose logs..." && flutter build macos --release -v)
+
+      - name: Create macOS Zip Package
+        working-directory: app-tv
+        run: |
+          ROOT_DIR=$(pwd)
+          APP_PATH=$(find build/macos -name "*.app" -type d | head -n 1)
+          if [ -n "$APP_PATH" ]; then
+            APP_DIR=$(dirname "$APP_PATH")
+            APP_NAME=$(basename "$APP_PATH")
+            echo "Target .app found: $APP_PATH"
+            codesign --force --deep --sign - "$APP_PATH" || true
+            (cd "$APP_DIR" && zip -r -y "$ROOT_DIR/VolPi-Media-macOS.zip" "$APP_NAME")
+            cp "$ROOT_DIR/VolPi-Media-macOS.zip" "$ROOT_DIR/VolPi-Media-macOS-${RELEASE_TAG}.zip"
+          else
+            echo "Error: .app file not found in build/macos"
+            exit 1
+          fi
+
+      - name: Upload iOS Artifact
         uses: actions/upload-artifact@v4
         with:
           name: VolPi-Media-iOS
           path: app-tv/VolPi-Media-iOS.ipa
 
-      - name: Attach IPA to GitHub Release
+      - name: Upload macOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VolPi-Media-macOS
+          path: app-tv/VolPi-Media-macOS.zip
+
+      - name: Attach iOS IPA & macOS Zip to GitHub Release
         uses: softprops/action-gh-release@v2
         if: success()
         with:
@@ -309,8 +360,10 @@ jobs:
           files: |
             app-tv/VolPi-Media-iOS.ipa
             app-tv/VolPi-Media-${{ env.RELEASE_TAG }}.ipa
+            app-tv/VolPi-Media-macOS.zip
+            app-tv/VolPi-Media-macOS-${{ env.RELEASE_TAG }}.zip
 
-      - name: Deploy IPA to VPS OTA Server
+      - name: Deploy iOS IPA & macOS Zip to VPS OTA Server
         continue-on-error: true
         env:
           VPS_OTA_TOKEN: ${{ secrets.VPS_OTA_TOKEN }}
@@ -322,112 +375,6 @@ jobs:
             --data-binary "@app-tv/VolPi-Media-iOS.ipa" \
             "https://stremio.laboon.vn/api/upload-release?filename=VolPi-Media-iOS.ipa&version=${{ env.CLEAN_VERSION }}" || true
 
-  build-macos:
-    name: Build macOS Desktop App (.app / .zip)
-    runs-on: macos-latest
-    continue-on-error: true
-
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.22.x'
-          channel: 'stable'
-          cache: true
-
-      - name: Scaffold Platform Wrapper
-        working-directory: app-tv
-        run: |
-          cp pubspec.yaml /tmp/pubspec.yaml || true
-          mkdir -p /tmp/macos_runner_backup
-          cp -r macos/Runner/* /tmp/macos_runner_backup/ 2>/dev/null || true
-          flutter create . --platforms=macos --org=com.volpi --project-name=volpi_media
-          mkdir -p macos/Runner
-          cp -r /tmp/macos_runner_backup/* macos/Runner/ 2>/dev/null || true
-          cp /tmp/pubspec.yaml pubspec.yaml || true
-
-          # Grant Sandbox Network Entitlements for IPTV & API streaming
-          /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.client bool true" macos/Runner/DebugProfile.entitlements 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :com.apple.security.network.client true" macos/Runner/DebugProfile.entitlements
-          /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.client bool true" macos/Runner/Release.entitlements 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :com.apple.security.network.client true" macos/Runner/Release.entitlements
-          /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.server bool true" macos/Runner/DebugProfile.entitlements 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :com.apple.security.network.server true" macos/Runner/DebugProfile.entitlements
-          /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.server bool true" macos/Runner/Release.entitlements 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :com.apple.security.network.server true" macos/Runner/Release.entitlements
-
-          # Configure release build settings for CI runner
-          mkdir -p macos/Flutter
-          mkdir -p macos/Runner/Configs
-          echo "CODE_SIGNING_ALLOWED=NO" >> macos/Flutter/Release.xcconfig
-          echo "CODE_SIGNING_REQUIRED=NO" >> macos/Flutter/Release.xcconfig
-          echo "CODE_SIGN_IDENTITY=-" >> macos/Flutter/Release.xcconfig
-          echo "CODE_SIGNING_ALLOWED=NO" >> macos/Runner/Configs/Release.xcconfig
-          echo "CODE_SIGNING_REQUIRED=NO" >> macos/Runner/Configs/Release.xcconfig
-          echo "CODE_SIGN_IDENTITY=-" >> macos/Runner/Configs/Release.xcconfig
-
-      - name: Get Dependencies
-        working-directory: app-tv
-        run: flutter pub get
-
-      - name: Build macOS App (Release)
-        working-directory: app-tv
-        run: |
-          sed -i '' 's/ENABLE_USER_SCRIPT_SANDBOXING = YES;/ENABLE_USER_SCRIPT_SANDBOXING = NO;/g' macos/Runner.xcodeproj/project.pbxproj || true
-          sed -i '' 's/CODE_SIGN_IDENTITY = "Apple Development";/CODE_SIGN_IDENTITY = "-";/g' macos/Runner.xcodeproj/project.pbxproj || true
-          sed -i '' 's/buildSettings = {/buildSettings = {\n\t\t\t\tDEVELOPMENT_TEAM = "ABCDE12345";\n\t\t\t\tCODE_SIGN_STYLE = Manual;\n\t\t\t\tCODE_SIGN_IDENTITY = "-";\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;/g' macos/Runner.xcodeproj/project.pbxproj || true
-          flutter build macos --release || (echo "Retrying flutter build macos with verbose logs..." && flutter build macos --release -v)
-
-      - name: Extract Release Tag
-        working-directory: app-tv
-        run: |
-          RAW_VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | tr -d ' ' | tr -d '\r')
-          CLEAN_VERSION=$(echo $RAW_VERSION | cut -d '+' -f 1)
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            RELEASE_TAG="${{ github.ref_name }}"
-          else
-            RELEASE_TAG="v${CLEAN_VERSION}"
-          fi
-          echo "RELEASE_TAG=$RELEASE_TAG" >> $GITHUB_ENV
-          echo "CLEAN_VERSION=$CLEAN_VERSION" >> $GITHUB_ENV
-
-      - name: Create macOS Zip Package
-        working-directory: app-tv
-        run: |
-          ROOT_DIR=$(pwd)
-          APP_PATH=$(find build/macos -name "*.app" -type d | head -n 1)
-          if [ -n "$APP_PATH" ]; then
-            APP_DIR=$(dirname "$APP_PATH")
-            APP_NAME=$(basename "$APP_PATH")
-            echo "Target .app found: $APP_PATH"
-            # Apply ad-hoc signature so macOS allows opening
-            codesign --force --deep --sign - "$APP_PATH" || true
-            (cd "$APP_DIR" && zip -r -y "$ROOT_DIR/VolPi-Media-macOS.zip" "$APP_NAME")
-            cp "$ROOT_DIR/VolPi-Media-macOS.zip" "$ROOT_DIR/VolPi-Media-macOS-${RELEASE_TAG}.zip"
-          else
-            echo "Error: .app file not found in build/macos"
-            exit 1
-          fi
-
-      - name: Upload macOS Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: VolPi-Media-macOS
-          path: app-tv/VolPi-Media-macOS.zip
-
-      - name: Attach macOS Zip to GitHub Release
-        uses: softprops/action-gh-release@v2
-        if: success()
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          files: |
-            app-tv/VolPi-Media-macOS.zip
-            app-tv/VolPi-Media-macOS-${{ env.RELEASE_TAG }}.zip
-
-      - name: Deploy macOS Zip to VPS OTA Server
-        continue-on-error: true
-        env:
-          VPS_OTA_TOKEN: ${{ secrets.VPS_OTA_TOKEN }}
-        run: |
           echo "Deploying macOS Zip to VPS OTA server..."
           curl -f --retry 3 --max-time 180 -X POST \
             -H "Content-Type: application/octet-stream" \
