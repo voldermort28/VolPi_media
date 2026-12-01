@@ -433,4 +433,4 @@ jobs:
             -H "Content-Type: application/octet-stream" \
             -H "X-Deploy-Token: ${VPS_OTA_TOKEN}" \
             --data-binary "@app-tv/VolPi-Media-macOS.zip" \
-            "https://stremio.laboon.vn/api/upload-release?filename=VolPi-Media-macOS.zip&version=${{ env.RELEASE_TAG }}" || true
+            "https://stremio.laboon.vn/api/upload-release?filename=VolPi-Media-macOS.zip&version=${{ env.CLEAN_VERSION }}" || true
