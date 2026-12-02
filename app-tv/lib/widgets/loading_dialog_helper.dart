@@ -1,20 +1,23 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 /// Safe loading overlay helper that uses an explicit [DialogRoute] and [PopScope(canPop: false)].
 /// Prevents the Android TV Back key from prematurely popping the dialog and later causing
 /// `Navigator.pop()` to pop the underlying screen into a black screen or deactivated-context crash.
+/// Automatically enforces a safety timeout so a hung network call never locks out the TV remote.
 class LoadingDialogHelper {
   static Future<T?> runWithLoading<T>(
     BuildContext context,
     Future<T> Function() task, {
     Color indicatorColor = const Color(0xFFE50914),
     String? message,
+    Duration timeout = const Duration(seconds: 25),
   }) async {
     if (!context.mounted) return null;
     final navigator = Navigator.of(context, rootNavigator: true);
 
     final route = DialogRoute<void>(
-      context: context,
+      context: navigator.context,
       barrierDismissible: false,
       barrierColor: Colors.black54,
       builder: (_) => PopScope(
@@ -52,7 +55,9 @@ class LoadingDialogHelper {
 
     navigator.push(route);
     try {
-      return await task();
+      return await task().timeout(timeout);
+    } on TimeoutException {
+      return null;
     } finally {
       if (route.isActive) {
         try {

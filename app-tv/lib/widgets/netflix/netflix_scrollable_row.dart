@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../tv_focusable_card.dart';
@@ -30,17 +32,22 @@ class NetflixScrollableRowState extends State<NetflixScrollableRow> {
   bool _canScrollRight = false;
   bool _isRowHovered = false;
 
+  static final bool _enableHoverArrows =
+      kIsWeb || Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _onScroll());
+    if (_enableHoverArrows) {
+      _scrollController.addListener(_onScroll);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _onScroll());
+    }
   }
 
   @override
   void didUpdateWidget(covariant NetflixScrollableRow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.itemCount != oldWidget.itemCount) {
+    if (_enableHoverArrows && widget.itemCount != oldWidget.itemCount) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _onScroll());
     }
   }
@@ -48,7 +55,9 @@ class NetflixScrollableRowState extends State<NetflixScrollableRow> {
   @override
   void dispose() {
     TvFocusableCard.clearLastFocusedRow(this);
-    _scrollController.removeListener(_onScroll);
+    if (_enableHoverArrows) {
+      _scrollController.removeListener(_onScroll);
+    }
     _scrollController.dispose();
     super.dispose();
   }
@@ -75,80 +84,75 @@ class NetflixScrollableRowState extends State<NetflixScrollableRow> {
     );
     _scrollController.animateTo(
       target,
-      duration: const Duration(milliseconds: 320),
+      duration: const Duration(milliseconds: 260),
       curve: Curves.easeOutCubic,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final Widget listView = ListView.separated(
+      controller: _scrollController,
+      padding: widget.padding,
+      scrollDirection: Axis.horizontal,
+      cacheExtent: 360,
+      itemCount: widget.itemCount,
+      separatorBuilder: (_, __) => SizedBox(width: widget.itemSpacing),
+      itemBuilder: (context, idx) {
+        final child = widget.itemBuilder(context, idx);
+        return Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: (node, event) {
+            final isDownOrRepeat = event is KeyDownEvent || event is KeyRepeatEvent;
+            if (!isDownOrRepeat) return KeyEventResult.ignored;
+
+            if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+              if (idx >= widget.itemCount - 1) {
+                return KeyEventResult.handled;
+              }
+            } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+              if (idx == 0) {
+                // Ở thẻ đầu tiên của hàng: để sự kiện nổi lên cho NetflixLayout mở Sidebar
+                return KeyEventResult.ignored;
+              }
+              // Đang ở giữa hàng: di chuyển trái trong hàng, không để nhảy nhầm sang Sidebar khi cuộn nhanh
+              final moved = FocusManager.instance.primaryFocus?.focusInDirection(TraversalDirection.left) ?? false;
+              if (!moved && _scrollController.hasClients && _scrollController.offset > 0) {
+                _scrollBy(-widget.scrollDelta * 0.55);
+              }
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: child,
+        );
+      },
+    );
+
+    // Trên Android TV / iOS: không gắn MouseRegion, ScrollListener hay 2 nút mũi tên hover để tiết kiệm CPU/GPU
+    if (!_enableHoverArrows) {
+      return SizedBox(
+        height: widget.height,
+        child: listView,
+      );
+    }
+
     final showLeft = _isRowHovered && _canScrollLeft;
     final showRight = _isRowHovered && _canScrollRight && widget.itemCount > 1;
 
     return MouseRegion(
-      onEnter: (_) => setState(() => _isRowHovered = true),
+      onEnter: (_) {
+        _onScroll();
+        setState(() => _isRowHovered = true);
+      },
       onExit: (_) => setState(() => _isRowHovered = false),
       child: SizedBox(
         height: widget.height,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // 1. Horizontal ListView with metrics listener
-            NotificationListener<ScrollMetricsNotification>(
-              onNotification: (notification) {
-                final metrics = notification.metrics;
-                final canLeft = metrics.pixels > 20;
-                final canRight = metrics.maxScrollExtent > 20 &&
-                    metrics.pixels < (metrics.maxScrollExtent - 20);
-                if (canLeft != _canScrollLeft || canRight != _canScrollRight) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) {
-                      setState(() {
-                        _canScrollLeft = canLeft;
-                        _canScrollRight = canRight;
-                      });
-                    }
-                  });
-                }
-                return false;
-              },
-              child: ListView.separated(
-                controller: _scrollController,
-                padding: widget.padding,
-                scrollDirection: Axis.horizontal,
-                cacheExtent: 260,
-                itemCount: widget.itemCount,
-                separatorBuilder: (_, __) => SizedBox(width: widget.itemSpacing),
-                itemBuilder: (context, idx) {
-                  final child = widget.itemBuilder(context, idx);
-                  return Focus(
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    onKeyEvent: (node, event) {
-                      final isDownOrRepeat = event is KeyDownEvent || event is KeyRepeatEvent;
-                      if (!isDownOrRepeat) return KeyEventResult.ignored;
-
-                      if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-                        if (idx >= widget.itemCount - 1) {
-                          // Đã ở phần tử cuối cùng của hàng ngang:
-                          // Chặn tuyệt đối không cho focus thoát khỏi hàng và nhảy xuống hàng dưới làm trôi màn hình!
-                          return KeyEventResult.handled;
-                        }
-                      } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                        if (idx == 0) {
-                          // Ở đầu hàng ngang: Cho phép sự kiện nổi lên để NetflixLayout bắt và nhảy sang Sidebar
-                          return KeyEventResult.ignored;
-                        }
-                      }
-                      return KeyEventResult.ignored;
-                    },
-                    child: child,
-                  );
-                },
-              ),
-            ),
-
-            // 2. Left Arrow Button (Mặc định ẩn, chỉ hiện mượt khi hover chuột vào hàng)
+            listView,
             Positioned(
               left: 4,
               top: 0,
@@ -169,8 +173,6 @@ class NetflixScrollableRowState extends State<NetflixScrollableRow> {
                 ),
               ),
             ),
-
-            // 3. Right Arrow Button (Mặc định ẩn, chỉ hiện mượt khi hover chuột vào hàng)
             Positioned(
               right: 4,
               top: 0,

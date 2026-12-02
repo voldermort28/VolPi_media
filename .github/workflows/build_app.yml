@@ -72,38 +72,14 @@ jobs:
         run: |
           cp pubspec.yaml /tmp/pubspec.yaml || true
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml || true
+          cp android/app/src/main/kotlin/com/volpi/volpi_media/MainActivity.kt /tmp/MainActivity.kt || true
           mkdir -p /tmp/android_res_backup
           cp -r android/app/src/main/res/* /tmp/android_res_backup/ 2>/dev/null || true
           flutter create . --platforms=android --org=com.volpi --project-name=volpi_media
           mkdir -p android/app/src/main/kotlin/com/volpi/volpi_media
-          cat << 'EOF' > android/app/src/main/kotlin/com/volpi/volpi_media/MainActivity.kt
-          package com.volpi.volpi_media
-
-          import android.view.WindowManager
-          import io.flutter.embedding.android.FlutterActivity
-          import io.flutter.embedding.engine.FlutterEngine
-          import io.flutter.plugin.common.MethodChannel
-
-          class MainActivity: FlutterActivity() {
-              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-                  super.configureFlutterEngine(flutterEngine)
-                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.volpi/wakelock")
-                      .setMethodCallHandler { call, result ->
-                          when (call.method) {
-                              "enable" -> {
-                                  runOnUiThread { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-                                  result.success(null)
-                              }
-                              "disable" -> {
-                                  runOnUiThread { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-                                  result.success(null)
-                              }
-                              else -> result.notImplemented()
-                          }
-                      }
-              }
-          }
-          EOF
+          if [ -f /tmp/MainActivity.kt ]; then
+            cp /tmp/MainActivity.kt android/app/src/main/kotlin/com/volpi/volpi_media/MainActivity.kt
+          fi
           mkdir -p android/app/src/main/res
           cp -r /tmp/android_res_backup/* android/app/src/main/res/ 2>/dev/null || true
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml || true
@@ -120,9 +96,14 @@ jobs:
           sed -i 's|mavenCentral()|mavenCentral()\n        maven { url "https://repo1.maven.org/maven2/" }\n        maven { url "https://plugins.gradle.org/m2/" }|g' android/build.gradle || true
           sed -i 's|mavenCentral()|mavenCentral()\n        maven { url "https://repo1.maven.org/maven2/" }\n        maven { url "https://plugins.gradle.org/m2/" }|g' android/settings.gradle || true
 
-          # Apply permanent release signing configuration from GitHub Encrypted Secrets
+          # Apply permanent release signing configuration & strip unused x86_64 native libs for lean Android TV APK
           cat << 'EOF' > android/app/signing.gradle
           android {
+              defaultConfig {
+                  ndk {
+                      abiFilters 'armeabi-v7a', 'arm64-v8a'
+                  }
+              }
               signingConfigs {
                   release {
                       storeFile file("${project.rootDir}/volpi_release.keystore")

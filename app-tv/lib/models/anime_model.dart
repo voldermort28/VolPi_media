@@ -21,27 +21,31 @@ class AnimeModel {
 
   factory AnimeModel.fromJson(Map<String, dynamic> json) {
     final List<String> genreList = [];
-    if (json['genres'] != null) {
-      for (final g in json['genres']) {
-        genreList.add(g.toString());
+    if (json['genres'] is List) {
+      for (final g in json['genres'] as List) {
+        if (g != null) genreList.add(g.toString());
       }
     }
 
     final List<EpisodeModel> eps = [];
-    if (json['videos'] != null) {
-      for (final v in json['videos']) {
-        eps.add(EpisodeModel.fromJson(v));
+    if (json['videos'] is List) {
+      for (final v in json['videos'] as List) {
+        if (v is Map) {
+          eps.add(EpisodeModel.fromJson(Map<String, dynamic>.from(v)));
+        }
       }
     }
 
+    final poster = (json['poster'] ?? '').toString();
+    final background = (json['background'] ?? '').toString();
     return AnimeModel(
-      id: json['id'] ?? '',
-      name: json['name'] ?? '',
-      poster: json['poster'] ?? '',
-      background: json['background'] ?? json['poster'] ?? '',
-      description: json['description'] ?? '',
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      poster: poster,
+      background: background.isNotEmpty ? background : poster,
+      description: (json['description'] ?? '').toString(),
       genres: genreList,
-      type: json['type'] ?? 'series',
+      type: (json['type'] ?? 'series').toString(),
       episodes: eps,
     );
   }
@@ -78,13 +82,14 @@ class EpisodeModel {
   });
 
   factory EpisodeModel.fromJson(Map<String, dynamic> json) {
+    final epNum = json['episode'] is int ? json['episode'] as int : int.tryParse(json['episode']?.toString() ?? '1') ?? 1;
     return EpisodeModel(
-      id: json['id'] ?? '',
-      season: json['season'] is int ? json['season'] : int.tryParse(json['season']?.toString() ?? '1') ?? 1,
-      episode: json['episode'] is int ? json['episode'] : int.tryParse(json['episode']?.toString() ?? '1') ?? 1,
-      title: json['title'] ?? json['name'] ?? 'Tập ${json['episode'] ?? 1}',
-      thumbnail: json['thumbnail'] ?? '',
-      overview: json['overview'] ?? '',
+      id: (json['id'] ?? '').toString(),
+      season: json['season'] is int ? json['season'] as int : int.tryParse(json['season']?.toString() ?? '1') ?? 1,
+      episode: epNum,
+      title: (json['title'] ?? json['name'] ?? 'Tập $epNum').toString(),
+      thumbnail: (json['thumbnail'] ?? '').toString(),
+      overview: (json['overview'] ?? '').toString(),
     );
   }
 }

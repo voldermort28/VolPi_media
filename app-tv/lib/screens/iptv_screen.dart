@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -73,6 +74,18 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
   List<String>? _cachedGroups;
   int? _lastSourceChannelsCount;
   List<IptvSourceModel>? _cachedSources;
+  String? _lastCatCountKey;
+  Map<String, int> _cachedCategoryCounts = const {};
+  String? _lastTiersKey;
+  List<IptvChannelModel> _tierMajor = const [];
+  List<IptvChannelModel> _tierOtherOngoing = const [];
+  List<IptvChannelModel> _tierOtherUpcoming = const [];
+  List<IptvChannelModel> _tierFinished = const [];
+  List<IptvChannelModel> _tierVisualOrdered = const [];
+  Timer? _liveClockTimer;
+  int _minuteBucket = 0;
+  int _loadGen = 0;
+  Future<void> _savePinsQueue = Future.value();
 
   @override
   void initState() {
@@ -98,6 +111,21 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
 
     _loadLocalPins();
     _loadChannels(forceRefresh: false);
+    _syncLiveClockTimer();
+  }
+
+  void _syncLiveClockTimer() {
+    if (widget.isActive) {
+      _liveClockTimer ??= Timer.periodic(const Duration(seconds: 60), (_) {
+        if (!mounted || !widget.isActive) return;
+        setState(() {
+          _minuteBucket++;
+        });
+      });
+    } else {
+      _liveClockTimer?.cancel();
+      _liveClockTimer = null;
+    }
   }
 
   Future<File> _getLocalPinsFile() async {
@@ -124,13 +152,17 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _saveLocalPins() async {
-    try {
-      final file = await _getLocalPinsFile();
-      final tmp = File('${file.path}.tmp');
-      await tmp.writeAsString(json.encode(_localPinnedIds.toList()), flush: true);
-      await tmp.rename(file.path);
-    } catch (_) {}
+  Future<void> _saveLocalPins() {
+    final snapshot = _localPinnedIds.toList(growable: false);
+    _savePinsQueue = _savePinsQueue.then((_) async {
+      try {
+        final file = await _getLocalPinsFile();
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsString(json.encode(snapshot), flush: true);
+        await tmp.rename(file.path);
+      } catch (_) {}
+    });
+    return _savePinsQueue;
   }
 
   bool _isChannelPinned(IptvChannelModel c) {
@@ -178,6 +210,9 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(covariant IptvScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.isActive != oldWidget.isActive) {
+      _syncLiveClockTimer();
+    }
     if (widget.isActive && !oldWidget.isActive) {
       if (_lastFetchTime == null || DateTime.now().difference(_lastFetchTime!).inSeconds > 60) {
         _loadChannels(forceRefresh: true);
@@ -187,6 +222,7 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _liveClockTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _searchCardFocusNode.dispose();
     _searchTextFieldFocusNode.dispose();
@@ -197,6 +233,7 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadChannels({bool forceRefresh = false, bool triggerServerFetch = false}) async {
+    final int gen = ++_loadGen;
     setState(() {
       if (forceRefresh && _allChannels.isNotEmpty) {
         _isRefreshing = true;
@@ -207,42 +244,44 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
     });
 
     try {
-      if (triggerServerFetch) {
-        await widget.apiService.refreshIptvSourceOnServer();
-      }
-
-      final channelsFuture = widget.apiService.getIptvChannels(forceRefresh: forceRefresh);
+      final channelsFuture = widget.apiService.getIptvChannels(
+        forceRefresh: forceRefresh || triggerServerFetch,
+      );
       final sourcesFuture = widget.apiService.getIptvSources();
       final results = await Future.wait([channelsFuture, sourcesFuture]);
+      if (!mounted || gen != _loadGen) return;
+
       final channels = results[0] as List<IptvChannelModel>;
       final sources = results[1] as List<IptvSourceModel>;
 
-      if (mounted) {
-        final bool wasEmpty = _allChannels.isEmpty;
-        setState(() {
-          _allChannels = channels;
-          _serverSources = sources;
-          _dataVersion++;
-          _lastFetchTime = DateTime.now();
-          _isLoading = false;
-          _isRefreshing = false;
-          final hasFootball = _allChannels.any((c) => c.category == 'FOOTBALL');
-          if (!hasFootball && _selectedCategory == 'FOOTBALL') {
-            _selectedCategory = 'ALL';
+      final bool wasEmpty = _allChannels.isEmpty;
+      setState(() {
+        _allChannels = channels;
+        _serverSources = sources;
+        _dataVersion++;
+        _lastFetchTime = DateTime.now();
+        _isLoading = false;
+        _isRefreshing = false;
+        final hasFootball = _allChannels.any((c) => c.category == 'FOOTBALL');
+        if (!hasFootball && _selectedCategory == 'FOOTBALL') {
+          _selectedCategory = 'ALL';
+        }
+      });
+
+      // Chỉ tự động focus vào kênh đầu tiên ở lần tải đầu khi tab đang active và có ít nhất 1 kênh hiển thị
+      if (wasEmpty && widget.isActive) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              widget.isActive &&
+              _getFilteredChannels().isNotEmpty &&
+              !_searchCardFocusNode.hasFocus &&
+              !_searchTextFieldFocusNode.hasFocus) {
+            _firstChannelCardFocusNode.requestFocus();
           }
         });
-
-        // Chỉ tự động focus vào kênh đầu tiên ở lần tải đầu khi tab đang active (không cướp focus từ tab khác)
-        if (wasEmpty && widget.isActive) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && widget.isActive && _allChannels.isNotEmpty && !_searchCardFocusNode.hasFocus && !_searchTextFieldFocusNode.hasFocus) {
-              _firstChannelCardFocusNode.requestFocus();
-            }
-          });
-        }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _loadGen) {
         setState(() {
           _isLoading = false;
           _isRefreshing = false;
@@ -299,12 +338,29 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
   }
 
   int _getCategoryCount(String categoryId) {
-    return _allChannels.where((c) {
-      if (_selectedSourceId != 'ALL' && c.sourceId != _selectedSourceId) return false;
-      if (categoryId == 'PINNED') return _isChannelPinned(c);
-      if (categoryId == 'ALL') return true;
-      return c.category == categoryId;
-    }).length;
+    final key = '$_selectedSourceId|$_dataVersion';
+    if (_lastCatCountKey != key) {
+      final counts = <String, int>{
+        'ALL': 0,
+        'PINNED': 0,
+        'FOOTBALL': 0,
+        'OTHER_SPORTS': 0,
+        'FIXED_TV': 0,
+      };
+      for (final c in _allChannels) {
+        if (_selectedSourceId != 'ALL' && c.sourceId != _selectedSourceId) continue;
+        counts['ALL'] = (counts['ALL'] ?? 0) + 1;
+        if (_isChannelPinned(c)) {
+          counts['PINNED'] = (counts['PINNED'] ?? 0) + 1;
+        }
+        if (counts.containsKey(c.category)) {
+          counts[c.category] = (counts[c.category] ?? 0) + 1;
+        }
+      }
+      _lastCatCountKey = key;
+      _cachedCategoryCounts = counts;
+    }
+    return _cachedCategoryCounts[categoryId] ?? 0;
   }
 
   String _getCategoryTitle(String categoryId) {
@@ -342,7 +398,7 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
   }
 
   List<IptvChannelModel> _getFilteredChannels() {
-    final currentKey = '$_selectedSourceId|$_selectedCategory|$_selectedGroup|$_searchQuery|$_dataVersion';
+    final currentKey = '$_selectedSourceId|$_selectedCategory|$_selectedGroup|$_searchQuery|$_dataVersion|$_minuteBucket';
     if (_lastFilterKey == currentKey && _cachedFilteredChannels != null) {
       return _cachedFilteredChannels!;
     }
@@ -467,11 +523,14 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
               ),
             ],
           ),
-          content: SizedBox(
-            width: 440,
-            child: ListView.separated(
-              shrinkWrap: true,
-              itemCount: sources.length,
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(dialogCtx).height * 0.65,
+            ),
+            child: SizedBox(
+              width: 440,
+              child: ListView.separated(
+                itemCount: sources.length,
               separatorBuilder: (_, __) => const SizedBox(height: 8),
               itemBuilder: (ctx, index) {
                 final source = sources[index];
@@ -593,6 +652,7 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
                   ),
                 );
               },
+              ),
             ),
           ),
           actions: [
@@ -618,7 +678,38 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
     }
 
     final primary = channel.toStreamChannel(baseUrl: widget.apiService.baseUrl);
-    final availableChannels = currentList.map((c) => c.toStreamChannel(baseUrl: widget.apiService.baseUrl)).toList();
+
+    // Giới hạn tối đa 60 kênh lân cận truyền vào VideoPlayerScreen để tránh OOM/đơ TV khi list có 500–2000 kênh
+    const int maxPlayerChannels = 60;
+    List<IptvChannelModel> nearby;
+    if (currentList.length <= maxPlayerChannels) {
+      nearby = currentList;
+    } else {
+      final sameGroup = channel.group.isNotEmpty
+          ? currentList.where((c) => c.group == channel.group).toList()
+          : const <IptvChannelModel>[];
+      final pool = (sameGroup.length >= 6 && sameGroup.any((c) => c.id == channel.id))
+          ? sameGroup
+          : currentList;
+      if (pool.length <= maxPlayerChannels) {
+        nearby = pool;
+      } else {
+        final idx = pool.indexWhere((c) => c.id == channel.id);
+        final center = idx < 0 ? 0 : idx;
+        int start = center - (maxPlayerChannels ~/ 2);
+        if (start < 0) start = 0;
+        int end = start + maxPlayerChannels;
+        if (end > pool.length) {
+          end = pool.length;
+          start = (end - maxPlayerChannels).clamp(0, pool.length);
+        }
+        nearby = pool.sublist(start, end);
+      }
+    }
+
+    final availableChannels = nearby
+        .map((c) => c.toStreamChannel(baseUrl: widget.apiService.baseUrl))
+        .toList(growable: false);
 
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -668,6 +759,7 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
               ),
               const SizedBox(height: 20),
               TvFocusableCard(
+                autoFocus: true,
                 onTap: () => _loadChannels(forceRefresh: true),
                 borderRadius: BorderRadius.circular(10),
                 child: Container(
@@ -1612,29 +1704,61 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
       );
     }
 
-    // FOOTBALL tab: Split into Area 1 (Major on top with Premier League & C1 priority), Area 2 (Other ongoing), Area 3 (Other upcoming), Area 4 (Finished)
-    final major = channels.where((c) => !c.isFinishedMatch && (c.priorityLevel <= 2 || c.isFamous || c.isVietnam || c.isHot || c.isPremierLeagueOrC1)).toList();
-    major.sort((a, b) {
-      // 1. Ưu tiên giải Ngoại Hạng Anh & Cúp C1 lên vị trí đầu tiên trong mục tâm điểm
-      final aPlC1 = a.isPremierLeagueOrC1;
-      final bPlC1 = b.isPremierLeagueOrC1;
-      if (aPlC1 != bPlC1) {
-        return aPlC1 ? -1 : 1;
-      }
+    // FOOTBALL tab: Cache 4 tiers keyed by filter/minute/version so scroll/focus doesn't re-filter & re-sort every frame
+    final tiersKey = '$_lastFilterKey|${channels.length}';
+    if (_lastTiersKey != tiersKey) {
+      final majorList = channels
+          .where((c) => !c.isFinishedMatch && (c.priorityLevel <= 2 || c.isFamous || c.isVietnam || c.isHot || c.isPremierLeagueOrC1))
+          .toList();
+      majorList.sort((a, b) {
+        // 0. Kênh ghim luôn lên đầu
+        final aPinned = _isChannelPinned(a);
+        final bPinned = _isChannelPinned(b);
+        if (aPinned != bPinned) return aPinned ? -1 : 1;
 
-      // 2. Trong cùng nhóm, ưu tiên các trận đang trực tiếp diễn ra (ongoing)
-      if (a.isOngoingNow != b.isOngoingNow) {
-        return a.isOngoingNow ? -1 : 1;
-      }
+        // 1. Ưu tiên giải Ngoại Hạng Anh & Cúp C1 lên vị trí đầu tiên trong mục tâm điểm
+        final aPlC1 = a.isPremierLeagueOrC1;
+        final bPlC1 = b.isPremierLeagueOrC1;
+        if (aPlC1 != bPlC1) return aPlC1 ? -1 : 1;
 
-      // 3. Sắp xếp theo mốc thời gian thi đấu (trận diễn ra sớm hơn đứng trước)
-      return a.matchTimestamp.compareTo(b.matchTimestamp);
-    });
+        // 2. Bảo toàn priorityLevel (MU/VN/Tâm điểm)
+        if (a.priorityLevel != b.priorityLevel) {
+          return a.priorityLevel.compareTo(b.priorityLevel);
+        }
 
-    final otherOngoing = channels.where((c) => c.isOngoingNow && !c.isFinishedMatch && c.priorityLevel > 2 && !c.isFamous && !c.isVietnam && !c.isHot && !c.isPremierLeagueOrC1).toList();
-    final otherUpcoming = channels.where((c) => !c.isOngoingNow && !c.isFinishedMatch && c.priorityLevel > 2 && !c.isFamous && !c.isVietnam && !c.isHot && !c.isPremierLeagueOrC1).toList();
-    final finished = channels.where((c) => c.isFinishedMatch).toList();
-    final visualOrdered = <IptvChannelModel>[...major, ...otherOngoing, ...otherUpcoming, ...finished];
+        // 3. Trong cùng nhóm, ưu tiên các trận đang trực tiếp diễn ra (ongoing)
+        if (a.isOngoingNow != b.isOngoingNow) {
+          return a.isOngoingNow ? -1 : 1;
+        }
+
+        // 4. Sắp xếp theo mốc thời gian thi đấu (đẩy timestamp == 0 xuống cuối)
+        if (a.matchTimestamp > 0 && b.matchTimestamp > 0) {
+          if (a.matchTimestamp != b.matchTimestamp) return a.matchTimestamp.compareTo(b.matchTimestamp);
+        } else if (a.matchTimestamp > 0 && b.matchTimestamp == 0) {
+          return -1;
+        } else if (a.matchTimestamp == 0 && b.matchTimestamp > 0) {
+          return 1;
+        }
+        return a.name.compareTo(b.name);
+      });
+
+      _tierMajor = majorList;
+      _tierOtherOngoing = channels
+          .where((c) => c.isOngoingNow && !c.isFinishedMatch && c.priorityLevel > 2 && !c.isFamous && !c.isVietnam && !c.isHot && !c.isPremierLeagueOrC1)
+          .toList();
+      _tierOtherUpcoming = channels
+          .where((c) => !c.isOngoingNow && !c.isFinishedMatch && c.priorityLevel > 2 && !c.isFamous && !c.isVietnam && !c.isHot && !c.isPremierLeagueOrC1)
+          .toList();
+      _tierFinished = channels.where((c) => c.isFinishedMatch).toList();
+      _tierVisualOrdered = <IptvChannelModel>[..._tierMajor, ..._tierOtherOngoing, ..._tierOtherUpcoming, ..._tierFinished];
+      _lastTiersKey = tiersKey;
+    }
+
+    final major = _tierMajor;
+    final otherOngoing = _tierOtherOngoing;
+    final otherUpcoming = _tierOtherUpcoming;
+    final finished = _tierFinished;
+    final visualOrdered = _tierVisualOrdered;
 
     return CustomScrollView(
       cacheExtent: 350,
@@ -1713,7 +1837,7 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(width: 8),
                   const Text(
-                    '🔴 Đang Diễn Ra (Trong 90\')',
+                    '🔴 Đang Diễn Ra',
                     style: TextStyle(
                       color: Color(0xFFEF4444),
                       fontWeight: FontWeight.bold,
@@ -1826,7 +1950,7 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
                   const Text('🏁', style: TextStyle(fontSize: 18)),
                   const SizedBox(width: 8),
                   const Text(
-                    'Trận Đấu Đã Kết Thúc (Hơn 100 phút)',
+                    'Trận Đấu Đã Kết Thúc',
                     style: TextStyle(
                       color: Color(0xFF64748B),
                       fontWeight: FontWeight.w500,
@@ -1862,6 +1986,9 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
                 (context, index) => _buildChannelCard(
                   finished[index],
                   visualOrdered,
+                  focusNode: (major.isEmpty && otherOngoing.isEmpty && otherUpcoming.isEmpty && index == 0)
+                      ? _firstChannelCardFocusNode
+                      : null,
                 ),
                 childCount: finished.length,
                 addAutomaticKeepAlives: true,
@@ -2106,6 +2233,8 @@ class IptvScreenState extends State<IptvScreen> with WidgetsBindingObserver {
                         imageUrl: channel.logo,
                         memCacheWidth: 80,
                         memCacheHeight: 80,
+                        fadeInDuration: Duration.zero,
+                        fadeOutDuration: Duration.zero,
                         fit: BoxFit.contain,
                         placeholder: (context, url) => const Center(
                           child: Icon(Icons.live_tv_rounded, color: Colors.white24, size: 24),

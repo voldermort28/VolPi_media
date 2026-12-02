@@ -90,6 +90,7 @@ class IptvChannelModel {
   static final RegExp _pro2CdnRe = RegExp(r'pro2cdnlive\.com/live/channel-?(\d+)\.flv', caseSensitive: false);
   static final RegExp _flvBracketRe = RegExp(r'\[flv\]', caseSensitive: false);
   static final RegExp _flvParenRe = RegExp(r'\(flv\)', caseSensitive: false);
+  static final RegExp _ftWordRe = RegExp(r'(^|[\s\[\(\-\|])ft([\s\]\)\-\|:]|$)', caseSensitive: false);
 
   static const List<String> _bigTeams = [
     'manchester city', 'man city', 'mancity', ' mc ',
@@ -183,23 +184,48 @@ class IptvChannelModel {
   }
 
   static int _computeStartEpochMs(String matchTime, String name, int matchTimestamp) {
+    // 1. Ưu tiên tuyệt đối mốc UTC epoch từ backend (miễn nhiễm lệch múi giờ trên TV Box)
+    if (matchTimestamp > 0) return matchTimestamp;
+
     final targetStr = matchTime.isNotEmpty ? matchTime : name;
     final m = _startTimeRe.firstMatch(targetStr);
     if (m != null) {
-      final hour = int.parse(m.group(1)!);
-      final min = int.parse(m.group(2)!);
-      final now = DateTime.now();
-      int day = now.day;
-      int month = now.month;
-      if (m.group(4) != null && m.group(5) != null) {
-        day = int.parse(m.group(4)!);
-        month = int.parse(m.group(5)!);
+      final hour = int.tryParse(m.group(1)!) ?? -1;
+      final min = int.tryParse(m.group(2)!) ?? -1;
+      if (hour < 0 || hour > 23 || min < 0 || min > 59) return 0;
+
+      final vnNow = MatchModel.nowVietnam();
+      int day = vnNow.day;
+      int month = vnNow.month;
+      int year = vnNow.year;
+      final bool hasExplicitDate = m.group(4) != null && m.group(5) != null;
+      if (hasExplicitDate) {
+        final d = int.tryParse(m.group(4)!) ?? -1;
+        final mo = int.tryParse(m.group(5)!) ?? -1;
+        if (d < 1 || d > 31 || mo < 1 || mo > 12) return 0;
+        day = d;
+        month = mo;
+        if (vnNow.month == 12 && month == 1) {
+          year++;
+        } else if (vnNow.month == 1 && month == 12) {
+          year--;
+        }
       }
-      int year = now.year;
-      if (now.month == 12 && month == 1) year++;
-      return DateTime(year, month, day, hour, min).millisecondsSinceEpoch;
+
+      DateTime utcStart = DateTime.utc(year, month, day, hour, min).subtract(const Duration(hours: 7));
+      // Xử lý qua nửa đêm cho tiêu đề chỉ có giờ (vd: xem lúc 23:30 trận 02:00 sáng mai, hoặc 00:30 trận 23:30 tối qua)
+      if (!hasExplicitDate) {
+        final nowUtc = DateTime.now().toUtc();
+        final diffMin = utcStart.difference(nowUtc).inMinutes;
+        if (diffMin < -240) {
+          utcStart = utcStart.add(const Duration(days: 1));
+        } else if (diffMin > 1080) {
+          utcStart = utcStart.subtract(const Duration(days: 1));
+        }
+      }
+      return utcStart.millisecondsSinceEpoch;
     }
-    return matchTimestamp > 0 ? matchTimestamp : 0;
+    return 0;
   }
 
   static bool _computeIsPremierLeagueOrC1(String name, String cleanTitle, String group) {
@@ -242,14 +268,14 @@ class IptvChannelModel {
     return (DateTime.now().millisecondsSinceEpoch - epoch) ~/ 60000;
   }
 
-  /// Returns true if the sports match started > 120m ago (90' + 15' nghỉ giữa giờ + ~15' bù giờ),
-  /// or 150m if marked live, or if title explicitly indicates the match has ended ("Hết giờ", "FT", "Kết thúc").
+  /// Returns true if the sports match started > 118m ago (90' + 15' nghỉ giữa giờ + ~13' bù giờ),
+  /// or > 145m if marked live, or if title explicitly indicates the match has ended ("Hết giờ", "FT", "Kết thúc").
   bool get isFinishedMatch {
     if (isExplicitlyFinished) return true;
     if (category != 'FOOTBALL' && category != 'OTHER_SPORTS') return false;
     final elapsed = elapsedMinutes;
     if (elapsed == null) return false;
-    return elapsed > (isLive ? 150 : 120);
+    return elapsed > (isLive ? 145 : 118);
   }
 
   /// Returns true if the sports match is currently ongoing (45' H1 + 15' HT + 45' H2 + ~13' stoppage = 118m; 145m if isLive).
@@ -469,9 +495,8 @@ class IptvChannelModel {
     final finalCat = parsedCategory.isNotEmpty ? parsedCategory : 'FIXED_TV';
     final lowerName = rawName.toLowerCase();
     final explicitlyFinished = lowerName.contains('hết giờ') ||
-        lowerName.contains('ft ') ||
-        lowerName.endsWith('ft') ||
-        lowerName.contains('kết thúc');
+        lowerName.contains('kết thúc') ||
+        _ftWordRe.hasMatch(lowerName);
     final startEpochMs = (finalCat == 'FOOTBALL' || finalCat == 'OTHER_SPORTS')
         ? _computeStartEpochMs(finalMatchTime, rawName, finalMatchTs)
         : finalMatchTs;

@@ -119,15 +119,13 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
     double width = 146,
     double leftPadding = 12,
   }) {
-    return ClipRect(
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-        width: _isExpanded ? width : 0,
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          opacity: _isExpanded ? 1.0 : 0.0,
+    if (!_isExpanded) return const SizedBox.shrink();
+    return Expanded(
+      child: ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.centerLeft,
+          minWidth: 0,
+          maxWidth: width + leftPadding,
           child: Padding(
             padding: EdgeInsets.only(left: leftPadding),
             child: child,
@@ -139,6 +137,367 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
 
   @override
   Widget build(BuildContext context) {
+    final double itemHorizPad = _isExpanded ? 12 : 8;
+    final double bottomHorizPad = _isExpanded ? 10 : 7;
+
+    Widget buildMainColumn({required bool scrollable}) {
+      final children = <Widget>[
+        // 1. Logo Header
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 34,
+                height: 34,
+                child: Image.asset(
+                  'assets/volpi_logo.png',
+                  fit: BoxFit.contain,
+                  cacheWidth: 68,
+                  cacheHeight: 68,
+                ),
+              ),
+              _buildExpandingLabel(
+                width: 142,
+                leftPadding: 12,
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'VOLPI MEDIA',
+                      softWrap: false,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                    Text(
+                      'NETFLIX CINEMA',
+                      softWrap: false,
+                      style: TextStyle(
+                        color: Color(0xFFE50914),
+                        fontSize: 9,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        const Divider(color: Color(0xFF262626), height: 1, thickness: 1),
+        const SizedBox(height: 6),
+
+        // 2. Navigation Items
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Column(
+            children: [
+              for (int idx = 0; idx < _menuItems.length; idx++) ...[
+                if (idx > 0) const SizedBox(height: 4),
+                Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: (node, event) => _handleSidebarItemKey(idx, event),
+                  child: TvFocusableCard(
+                    focusNode: (widget.focusNodes != null && idx < widget.focusNodes!.length)
+                        ? widget.focusNodes![idx]
+                        : null,
+                    onTap: () {
+                      widget.onTabSelected(idx);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) widget.onMoveToContent?.call();
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    focusBorderColor: Colors.white,
+                    scale: 1.0,
+                    child: Container(
+                      height: 40,
+                      padding: EdgeInsets.symmetric(horizontal: itemHorizPad),
+                      decoration: BoxDecoration(
+                        color: widget.selectedIndex == idx
+                            ? const Color(0xFF262626)
+                            : Colors.transparent,
+                        border: widget.selectedIndex == idx
+                            ? const Border(
+                                left: BorderSide(
+                                  color: Color(0xFFE50914),
+                                  width: 3.5,
+                                ),
+                              )
+                            : null,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: _isExpanded ? MainAxisAlignment.start : MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            _menuItems[idx]['icon'] as IconData,
+                            size: 21,
+                            color: widget.selectedIndex == idx
+                                ? const Color(0xFFE50914)
+                                : Colors.white70,
+                          ),
+                          _buildExpandingLabel(
+                            width: 146,
+                            leftPadding: 14,
+                            child: Text(
+                              _menuItems[idx]['label'] as String,
+                              softWrap: false,
+                              style: TextStyle(
+                                color: widget.selectedIndex == idx
+                                    ? Colors.white
+                                    : Colors.white70,
+                                fontSize: 13,
+                                fontWeight: widget.selectedIndex == idx
+                                    ? FontWeight.bold
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              // Global Search Button
+              const SizedBox(height: 6),
+              const Divider(color: Color(0xFF262626), height: 1, thickness: 1),
+              const SizedBox(height: 6),
+              Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (node, event) => _handleSidebarItemKey(_searchIdx, event),
+                child: TvFocusableCard(
+                  focusNode: _nodeAt(_searchIdx),
+                  onTap: () => widget.onSearchPressed?.call(),
+                  borderRadius: BorderRadius.circular(8),
+                  focusBorderColor: const Color(0xFFE50914),
+                  scale: 1.0,
+                  child: Container(
+                    height: 40,
+                    padding: EdgeInsets.symmetric(horizontal: itemHorizPad),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE50914).withOpacity(0.14),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFE50914).withOpacity(0.35), width: 0.8),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: _isExpanded ? MainAxisAlignment.start : MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.search_rounded, size: 21, color: Color(0xFFE50914)),
+                        _buildExpandingLabel(
+                          width: 146,
+                          leftPadding: 14,
+                          child: const Text(
+                            'Tìm kiếm',
+                            softWrap: false,
+                            style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        if (scrollable) const SizedBox(height: 12) else const Spacer(),
+
+        const Divider(color: Color(0xFF262626), height: 1, thickness: 1),
+
+        // 3. Bottom Actions: Refresh, Update, Profile
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            children: [
+              // 1. Làm mới dữ liệu
+              Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (node, event) => _handleSidebarItemKey(_refreshIdx, event),
+                child: TvFocusableCard(
+                  focusNode: _nodeAt(_refreshIdx),
+                  onTap: widget.onRefresh ?? () {},
+                  borderRadius: BorderRadius.circular(8),
+                  focusBorderColor: const Color(0xFF38BDF8),
+                  scale: 1.0,
+                  child: Container(
+                    height: 34,
+                    padding: EdgeInsets.symmetric(horizontal: bottomHorizPad),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F172A),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFF38BDF8).withOpacity(0.35),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: _isExpanded ? MainAxisAlignment.start : MainAxisAlignment.center,
+                      children: [
+                        widget.isRefreshing
+                            ? const SizedBox(
+                                width: 17,
+                                height: 17,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Color(0xFF38BDF8),
+                                ),
+                              )
+                            : const Icon(
+                                Icons.refresh_rounded,
+                                size: 17,
+                                color: Color(0xFF38BDF8),
+                              ),
+                        _buildExpandingLabel(
+                          width: 140,
+                          leftPadding: 10,
+                          child: const Text(
+                            'Làm mới dữ liệu',
+                            softWrap: false,
+                            style: TextStyle(
+                              color: Color(0xFF38BDF8),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 5),
+
+              // 2. Cập nhật ứng dụng
+              Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (node, event) => _handleSidebarItemKey(_updateIdx, event),
+                child: TvFocusableCard(
+                  focusNode: _nodeAt(_updateIdx),
+                  onTap: widget.onCheckUpdate ?? () {},
+                  borderRadius: BorderRadius.circular(8),
+                  focusBorderColor: const Color(0xFF38BDF8),
+                  scale: 1.0,
+                  child: Container(
+                    height: 34,
+                    padding: EdgeInsets.symmetric(horizontal: bottomHorizPad),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F172A),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFF38BDF8).withOpacity(0.35),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: _isExpanded ? MainAxisAlignment.start : MainAxisAlignment.center,
+                      children: [
+                        const Icon(
+                          Icons.system_update_rounded,
+                          size: 17,
+                          color: Color(0xFF38BDF8),
+                        ),
+                        _buildExpandingLabel(
+                          width: 140,
+                          leftPadding: 10,
+                          child: const Text(
+                            'Cập nhật ứng dụng',
+                            softWrap: false,
+                            style: TextStyle(
+                              color: Color(0xFF38BDF8),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 5),
+
+              // 3. Profile / Secret
+              Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (node, event) => _handleSidebarItemKey(_profileIdx, event),
+                child: TvFocusableCard(
+                  focusNode: _nodeAt(_profileIdx),
+                  onTap: widget.onProfilePressed,
+                  borderRadius: BorderRadius.circular(8),
+                  focusBorderColor: Colors.white,
+                  scale: 1.0,
+                  child: Container(
+                    height: 34,
+                    padding: EdgeInsets.symmetric(horizontal: bottomHorizPad),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF171717),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: _isExpanded ? MainAxisAlignment.start : MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0284C7),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: const Center(
+                            child: Text(
+                              'VP',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                        _buildExpandingLabel(
+                          width: 140,
+                          leftPadding: 10,
+                          child: const Text(
+                            'Tài khoản & Phim',
+                            softWrap: false,
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ];
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: scrollable ? MainAxisSize.min : MainAxisSize.max,
+        children: children,
+      );
+    }
+
     return FocusScope(
       child: Focus(
         canRequestFocus: false,
@@ -168,361 +527,27 @@ class _NetflixSidebarState extends State<NetflixSidebar> {
             }
           },
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 240),
+            duration: const Duration(milliseconds: 180),
             curve: Curves.easeOutCubic,
             width: _isExpanded ? 220 : 68,
             decoration: BoxDecoration(
               color: const Color(0xFF000000).withOpacity(0.96),
-              border: const Border(
-                right: BorderSide(color: Color(0xFF262626), width: 1.0),
+              border: Border(
+                right: BorderSide(
+                  color: _isExpanded ? const Color(0xFF3F3F46) : const Color(0xFF262626),
+                  width: 1.0,
+                ),
               ),
-              boxShadow: _isExpanded
-                  ? [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.8),
-                        blurRadius: 24,
-                        offset: const Offset(4, 0),
-                      )
-                    ]
-                  : null,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // 1. Logo Header
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 18, 14, 16),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 36,
-                        height: 36,
-                        child: Image.asset(
-                          'assets/volpi_logo.png',
-                          fit: BoxFit.contain,
-                          cacheWidth: 72,
-                          cacheHeight: 72,
-                        ),
-                      ),
-                      _buildExpandingLabel(
-                        width: 142,
-                        leftPadding: 12,
-                        child: const Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'VOLPI MEDIA',
-                              softWrap: false,
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.8,
-                              ),
-                            ),
-                            Text(
-                              'NETFLIX CINEMA',
-                              softWrap: false,
-                              style: TextStyle(
-                                color: Color(0xFFE50914),
-                                fontSize: 9,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const Divider(color: Color(0xFF262626), height: 1, thickness: 1),
-
-                const SizedBox(height: 10),
-
-                // 2. Navigation Items (Fixed Column with Spacer to avoid scrollable traversal leaking)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Column(
-                    children: [
-                      for (int idx = 0; idx < _menuItems.length; idx++) ...[
-                        if (idx > 0) const SizedBox(height: 6),
-                        Focus(
-                          onKeyEvent: (node, event) => _handleSidebarItemKey(idx, event),
-                          child: TvFocusableCard(
-                            focusNode: (widget.focusNodes != null && idx < widget.focusNodes!.length)
-                                ? widget.focusNodes![idx]
-                                : null,
-                            onTap: () {
-                              widget.onTabSelected(idx);
-                              WidgetsBinding.instance.addPostFrameCallback((_) {
-                                if (mounted) widget.onMoveToContent?.call();
-                              });
-                            },
-                            borderRadius: BorderRadius.circular(8),
-                            focusBorderColor: Colors.white,
-                            scale: 1.02,
-                            child: Container(
-                              height: 44,
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
-                              decoration: BoxDecoration(
-                                color: widget.selectedIndex == idx
-                                    ? const Color(0xFF262626)
-                                    : Colors.transparent,
-                                border: widget.selectedIndex == idx
-                                    ? const Border(
-                                        left: BorderSide(
-                                          color: Color(0xFFE50914),
-                                          width: 3.5,
-                                        ),
-                                      )
-                                    : null,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    _menuItems[idx]['icon'] as IconData,
-                                    size: 22,
-                                    color: widget.selectedIndex == idx
-                                        ? const Color(0xFFE50914)
-                                        : Colors.white70,
-                                  ),
-                                  _buildExpandingLabel(
-                                    width: 146,
-                                    leftPadding: 14,
-                                    child: Text(
-                                      _menuItems[idx]['label'] as String,
-                                      softWrap: false,
-                                      style: TextStyle(
-                                        color: widget.selectedIndex == idx
-                                            ? Colors.white
-                                            : Colors.white70,
-                                        fontSize: 13,
-                                        fontWeight: widget.selectedIndex == idx
-                                            ? FontWeight.bold
-                                            : FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                      // Global Search Button
-                      const SizedBox(height: 10),
-                      const Divider(color: Color(0xFF262626), height: 1, thickness: 1),
-                      const SizedBox(height: 10),
-                      Focus(
-                        onKeyEvent: (node, event) => _handleSidebarItemKey(_searchIdx, event),
-                        child: TvFocusableCard(
-                          focusNode: _nodeAt(_searchIdx),
-                          onTap: () => widget.onSearchPressed?.call(),
-                          borderRadius: BorderRadius.circular(8),
-                          focusBorderColor: const Color(0xFFE50914),
-                          scale: 1.02,
-                          child: Container(
-                            height: 44,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFE50914).withOpacity(0.14),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: const Color(0xFFE50914).withOpacity(0.35), width: 0.8),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.search_rounded, size: 22, color: Color(0xFFE50914)),
-                                _buildExpandingLabel(
-                                  width: 146,
-                                  leftPadding: 14,
-                                  child: const Text(
-                                    'Tìm kiếm',
-                                    softWrap: false,
-                                    style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const Spacer(),
-
-                const Divider(color: Color(0xFF262626), height: 1, thickness: 1),
-
-                // 3. Bottom Actions: Refresh, Update, Profile
-                Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Column(
-                    children: [
-                      // 1. Làm mới dữ liệu
-                      Focus(
-                        onKeyEvent: (node, event) => _handleSidebarItemKey(_refreshIdx, event),
-                        child: TvFocusableCard(
-                          focusNode: _nodeAt(_refreshIdx),
-                          onTap: widget.onRefresh ?? () {},
-                          borderRadius: BorderRadius.circular(8),
-                          focusBorderColor: const Color(0xFF38BDF8),
-                          scale: 1.02,
-                          child: Container(
-                            height: 38,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF0F172A),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: const Color(0xFF38BDF8).withOpacity(0.35),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                widget.isRefreshing
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: Color(0xFF38BDF8),
-                                        ),
-                                      )
-                                    : const Icon(
-                                        Icons.refresh_rounded,
-                                        size: 18,
-                                        color: Color(0xFF38BDF8),
-                                      ),
-                                _buildExpandingLabel(
-                                  width: 140,
-                                  leftPadding: 10,
-                                  child: const Text(
-                                    'Làm mới dữ liệu',
-                                    softWrap: false,
-                                    style: TextStyle(
-                                      color: Color(0xFF38BDF8),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 6),
-
-                      // 2. Cập nhật ứng dụng
-                      Focus(
-                        onKeyEvent: (node, event) => _handleSidebarItemKey(_updateIdx, event),
-                        child: TvFocusableCard(
-                          focusNode: _nodeAt(_updateIdx),
-                          onTap: widget.onCheckUpdate ?? () {},
-                          borderRadius: BorderRadius.circular(8),
-                          focusBorderColor: const Color(0xFF38BDF8),
-                          scale: 1.02,
-                          child: Container(
-                            height: 38,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF0F172A),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: const Color(0xFF38BDF8).withOpacity(0.35),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(
-                                  Icons.system_update_rounded,
-                                  size: 18,
-                                  color: Color(0xFF38BDF8),
-                                ),
-                                _buildExpandingLabel(
-                                  width: 140,
-                                  leftPadding: 10,
-                                  child: const Text(
-                                    'Cập nhật ứng dụng',
-                                    softWrap: false,
-                                    style: TextStyle(
-                                      color: Color(0xFF38BDF8),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 6),
-
-                      // 3. Profile / Secret
-                      Focus(
-                        onKeyEvent: (node, event) => _handleSidebarItemKey(_profileIdx, event),
-                        child: TvFocusableCard(
-                          focusNode: _nodeAt(_profileIdx),
-                          onTap: widget.onProfilePressed,
-                          borderRadius: BorderRadius.circular(8),
-                          focusBorderColor: Colors.white,
-                          scale: 1.02,
-                          child: Container(
-                            height: 38,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF171717),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 24,
-                                  height: 24,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF0284C7),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: const Center(
-                                    child: Text(
-                                      'VP',
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                _buildExpandingLabel(
-                                  width: 140,
-                                  leftPadding: 10,
-                                  child: const Text(
-                                    'Tài khoản & Phim',
-                                    softWrap: false,
-                                    style: TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                if (constraints.maxHeight < 470) {
+                  return SingleChildScrollView(
+                    child: buildMainColumn(scrollable: true),
+                  );
+                }
+                return buildMainColumn(scrollable: false);
+              },
             ),
           ),
         ),

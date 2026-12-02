@@ -64,6 +64,15 @@ class VideoPlayerScreen extends StatefulWidget {
 }
 
 class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindingObserver {
+  // Tuần tự hóa dispose() toàn cục để đảm bảo không bao giờ chạy song song 2 ExoPlayer/MediaCodec trên Android TV RAM yếu
+  static Future<void> _pendingDispose = Future.value();
+  // Đếm số player đang sống để pushReplacement chuyển tập không tắt nhầm wakelock & immersive mode
+  static int _activePlayerCount = 0;
+  static final RegExp _shortChannelTitleRe = RegExp(
+    r'(Server\s*#?\d+|Luồng\s*#?\d+|TM\s*#?\d+|R2|CDN|Thuyết Minh|Lồng Tiếng|Phụ Đề)',
+    caseSensitive: false,
+  );
+
   Timer? _saveProgressTimer;
   DateTime? _lastBackHandledTime;
   VideoPlayerController? _controller;
@@ -76,6 +85,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
   late String _currentStreamUrl;
   late String _currentTitle;
   late Map<String, String> _currentHeaders;
+  bool _cachedIsTouchMobile = false;
+  int _lastUiTickMs = 0;
+  Duration? _lastKnownPosition;
 
   // Live auto-reconnect & mid-playback buffering state
   int _reconnectAttempts = 0;
@@ -157,8 +169,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
   final FocusNode _errorRetryFocusNode = FocusNode();
   final FocusNode _countdownPlayFocusNode = FocusNode();
   final FocusNode _countdownCancelFocusNode = FocusNode();
-  final List<FocusNode> _channelFocusNodes = [];
-  final List<FocusNode> _episodeFocusNodes = [];
+  final FocusNode _activeChannelFocusNode = FocusNode();
+  final FocusNode _activeEpisodeFocusNode = FocusNode();
+  final ScrollController _streamScrollController = ScrollController();
+  final ScrollController _episodeScrollController = ScrollController();
   bool _lastFocusedOnSeekBar = true;
 
   // Screen Orientation & Touch Lock (Mobile / iOS / Tablet)
@@ -206,45 +220,43 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
   }
 
   void _initChannelFocusNodes() {
-    for (final node in _channelFocusNodes) {
-      node.dispose();
-    }
-    _channelFocusNodes.clear();
-    final count = _effectiveChannels.length;
-    for (int i = 0; i < count; i++) {
-      _channelFocusNodes.add(FocusNode());
+    // Không khởi tạo hàng trăm FocusNode cho kênh offscreen; chỉ cuộn tới kênh đang phát
+    final activeIdx = _effectiveChannels.indexWhere((c) => c.url == _currentStreamUrl);
+    if (activeIdx > 2) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_streamScrollController.hasClients) return;
+        final target = ((activeIdx - 1) * 46.0).clamp(0.0, _streamScrollController.position.maxScrollExtent);
+        _streamScrollController.jumpTo(target);
+      });
     }
   }
 
   void _focusActiveChannel() {
-    if (!mounted || !_showStreamSelector || _channelFocusNodes.isEmpty) return;
-    int activeIdx = _effectiveChannels.indexWhere((c) => c.url == _currentStreamUrl);
-    if (activeIdx < 0 || activeIdx >= _channelFocusNodes.length) activeIdx = 0;
-    if (activeIdx < _channelFocusNodes.length) {
-      _channelFocusNodes[activeIdx].requestFocus();
+    if (!mounted || !_showStreamSelector) return;
+    if (_activeChannelFocusNode.canRequestFocus) {
+      _activeChannelFocusNode.requestFocus();
     }
   }
 
   void _initEpisodeFocusNodes() {
-    for (final node in _episodeFocusNodes) {
-      node.dispose();
-    }
-    _episodeFocusNodes.clear();
-    final count = widget.episodes?.length ?? 0;
-    for (int i = 0; i < count; i++) {
-      _episodeFocusNodes.add(FocusNode());
-    }
-  }
-
-  void _focusCurrentEpisode() {
-    if (!mounted || !_showEpisodeSelector || _episodeFocusNodes.isEmpty) return;
     int activeIdx = widget.currentEpisodeIndex;
     if (activeIdx < 0 && widget.episode > 0 && widget.episodes != null) {
       activeIdx = widget.episodes!.indexWhere((e) => e.episode == widget.episode);
     }
-    if (activeIdx < 0 || activeIdx >= _episodeFocusNodes.length) activeIdx = 0;
-    if (activeIdx < _episodeFocusNodes.length) {
-      _episodeFocusNodes[activeIdx].requestFocus();
+    if (activeIdx > 5) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_episodeScrollController.hasClients) return;
+        final row = activeIdx ~/ 5;
+        final target = ((row - 1) * 46.0).clamp(0.0, _episodeScrollController.position.maxScrollExtent);
+        _episodeScrollController.jumpTo(target);
+      });
+    }
+  }
+
+  void _focusCurrentEpisode() {
+    if (!mounted || !_showEpisodeSelector) return;
+    if (_activeEpisodeFocusNode.canRequestFocus) {
+      _activeEpisodeFocusNode.requestFocus();
     }
   }
 
@@ -311,15 +323,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
 
   bool get _isMacOrDesktop => !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
   bool get _isIOS => !kIsWeb && Platform.isIOS;
-  bool get _isTouchMobile {
-    if (_isIOS) return true;
-    if (!kIsWeb && Platform.isAndroid) {
-      final mq = MediaQuery.maybeOf(context);
-      if (mq != null && (mq.orientation == Orientation.portrait || mq.size.shortestSide < 460)) {
-        return true;
-      }
+  bool get _isTouchMobile => _cachedIsTouchMobile;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_isIOS) {
+      _cachedIsTouchMobile = true;
+    } else if (!kIsWeb && Platform.isAndroid) {
+      final size = MediaQuery.sizeOf(context);
+      _cachedIsTouchMobile = size.height > size.width || size.shortestSide < 460;
+    } else {
+      _cachedIsTouchMobile = false;
     }
-    return false;
   }
 
   static const MethodChannel _wakelockChannel = MethodChannel('com.volpi/wakelock');
@@ -335,9 +351,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
   @override
   void initState() {
     super.initState();
+    _activePlayerCount++;
     WidgetsBinding.instance.addObserver(this);
-    // Tạm dừng nhạc nền nếu đang phát trước khi mở video
-    VolPiAudioHandler.instance.pauseIfPlaying();
 
     _currentStreamUrl = widget.streamUrl;
     _currentTitle = widget.title;
@@ -391,6 +406,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
         state == AppLifecycleState.detached) {
       _saveCurrentProgress(triggerSync: true);
       WatchHistoryService.instance.flush();
+      PlayerSettingsService.instance.flush();
+      final ctrl = _controller;
+      if (ctrl != null && _isInitialized && ctrl.value.isPlaying) {
+        try {
+          ctrl.pause();
+        } catch (_) {}
+      }
       _setWakelock(false);
     } else if (state == AppLifecycleState.resumed) {
       if (_isInitialized && (_controller?.value.isPlaying ?? false)) {
@@ -399,20 +421,32 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
     }
   }
 
-  Future<void> _initPlayer({Duration? resumePosition, bool isReconnect = false}) async {
-    final int gen = ++_initGeneration;
-    _reconnectTimer?.cancel();
-    if (!isReconnect) {
-      _reconnectAttempts = 0;
-    }
-
+  Future<void> _releaseCurrentController() async {
     final oldController = _controller;
     _controller = null;
     if (oldController != null) {
       try {
         oldController.removeListener(_videoListener);
-        oldController.dispose();
       } catch (_) {}
+      final disposeFuture = oldController.dispose().catchError((_) {});
+      _pendingDispose = disposeFuture;
+      await disposeFuture;
+    }
+  }
+
+  Future<void> _initPlayer({Duration? resumePosition, bool isReconnect = false}) async {
+    final int gen = ++_initGeneration;
+    _reconnectTimer?.cancel();
+    _commitSeekTimer?.cancel();
+    _nextCountdownTimer?.cancel();
+    _nextCountdownTimer = null;
+    _isHoldingSeek = false;
+    _isDragging = false;
+    _isHoldSpeeding = false;
+    _nextCountdownSeconds = 0;
+    _hasTriggeredNextCountdown = false;
+    if (!isReconnect) {
+      _reconnectAttempts = 0;
     }
 
     if (mounted) {
@@ -424,6 +458,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
       });
     }
 
+    // 1. Dừng triệt để nhạc nền (kể cả khi đang load) để tránh âm thanh đè video & tranh AudioFocus
+    await VolPiAudioHandler.instance.pauseIfPlaying();
+
+    // 2. Chờ giải phóng hoàn toàn MediaCodec / ExoPlayer cũ trước khi cấp phát decoder phần cứng mới
+    await _releaseCurrentController();
+    await _pendingDispose;
+    if (!mounted || gen != _initGeneration) return;
+
     VideoPlayerController? newController;
     try {
       final parsedUri = Uri.parse(_currentStreamUrl.trim());
@@ -432,7 +474,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
         httpHeaders: _currentHeaders,
       );
 
-      await newController.initialize();
+      await newController.initialize().timeout(const Duration(seconds: 18));
       if (!mounted || gen != _initGeneration) {
         try {
           await newController.dispose();
@@ -527,7 +569,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
       final errStr = e.toString();
       String friendlyError = 'Không thể phát luồng này: $errStr';
 
-      if (errStr.contains('12939') ||
+      if (e is TimeoutException) {
+        friendlyError = 'Hết thời gian chờ kết nối luồng phát (18s). Vui lòng thử lại hoặc đổi server khác.';
+      } else if (errStr.contains('12939') ||
           (errStr.contains('length') && errStr.contains('2040')) ||
           errStr.contains('429') ||
           errStr.contains('QUOTA_EXCEEDED') ||
@@ -541,6 +585,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
       setState(() {
         _hasError = true;
         _isReconnecting = false;
+        _showControls = false;
+        _showStreamSelector = false;
+        _showEpisodeSelector = false;
         _errorMessage = friendlyError;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -586,6 +633,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
         _isInitialized = false;
         _hasError = true;
         _isReconnecting = false;
+        _showControls = false;
+        _showStreamSelector = false;
+        _showEpisodeSelector = false;
         _errorMessage = 'Luồng phát bị ngắt giữa chừng: $errDesc';
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -596,8 +646,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
       return;
     }
 
+    if (!widget.isLive && val.position > Duration.zero) {
+      _lastKnownPosition = val.position;
+    }
+
     // 2. Đồng bộ Wakelock theo trạng thái Play/Pause
-    if (val.isPlaying != _lastIsPlaying) {
+    final bool playChanged = val.isPlaying != _lastIsPlaying;
+    if (playChanged) {
       _lastIsPlaying = val.isPlaying;
       _setWakelock(val.isPlaying);
     }
@@ -622,9 +677,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
       }
     }
 
-    // Chỉ rebuild UI khi OSD mở, đang đếm ngược hoặc trạng thái buffering vừa đổi
-    if (_showControls || _nextCountdownSeconds > 0 || bufferingChanged) {
+    // Chỉ rebuild UI khi trạng thái quan trọng đổi hoặc tiết lưu 450ms/lần khi OSD đang mở (tránh đốt CPU TV yếu)
+    if (bufferingChanged || playChanged || _isDragging || _isHoldingSeek) {
+      _lastUiTickMs = DateTime.now().millisecondsSinceEpoch;
       setState(() {});
+    } else if (_showControls || _nextCountdownSeconds > 0) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (nowMs - _lastUiTickMs >= 450) {
+        _lastUiTickMs = nowMs;
+        setState(() {});
+      }
     }
   }
 
@@ -655,21 +717,26 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
     });
   }
 
-  void _triggerEpisodeCallback(VoidCallback? callback) {
+  Future<void> _triggerEpisodeCallback(VoidCallback? callback) async {
     if (callback == null || _isSwitchingEpisode) return;
     _isSwitchingEpisode = true;
+    _initGeneration++;
     _nextCountdownTimer?.cancel();
     _nextCountdownTimer = null;
     if (mounted) {
       setState(() {
         _nextCountdownSeconds = 0;
+        _isInitialized = false;
       });
     }
     _saveCurrentProgress(triggerSync: true);
     WatchHistoryService.instance.flush();
-    try {
-      _controller?.pause();
-    } catch (_) {}
+    // Giải phóng xong hoàn toàn MediaCodec hiện tại trước khi pushReplacement sang tập mới
+    await _releaseCurrentController();
+    if (!mounted) {
+      _isSwitchingEpisode = false;
+      return;
+    }
     callback();
     Future.delayed(const Duration(seconds: 3), () {
       _isSwitchingEpisode = false;
@@ -1049,6 +1116,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
   void _playVideo() {
     final ctrl = _controller;
     if (!_isInitialized || ctrl == null) return;
+    unawaited(VolPiAudioHandler.instance.pauseIfPlaying());
     if (!ctrl.value.isPlaying) {
       ctrl.play();
     }
@@ -1096,7 +1164,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
       orElse: () => channels.first,
     );
     final title = current.title;
-    final match = RegExp(r'(Server\s*#?\d+|Luồng\s*#?\d+|TM\s*#?\d+|R2|CDN|Thuyết Minh|Lồng Tiếng|Phụ Đề)', caseSensitive: false).firstMatch(title);
+    final match = _shortChannelTitleRe.firstMatch(title);
     if (match != null) {
       return match.group(0)!;
     }
@@ -1481,13 +1549,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
 
   @override
   void dispose() {
+    _activePlayerCount = (_activePlayerCount - 1).clamp(0, 999);
     WidgetsBinding.instance.removeObserver(this);
     _initGeneration++;
     _reconnectTimer?.cancel();
     _saveProgressTimer?.cancel();
     _saveCurrentProgress(triggerSync: true);
     WatchHistoryService.instance.flush();
-    _setWakelock(false);
+    PlayerSettingsService.instance.flush();
     _hideControlsTimer?.cancel();
     _lockOverlayTimer?.cancel();
     _nextCountdownTimer?.cancel();
@@ -1504,17 +1573,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
       }
       try {
         ctrl.removeListener(_videoListener);
-        ctrl.dispose();
       } catch (_) {}
+      _pendingDispose = ctrl.dispose().catchError((_) {});
     }
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    if (!kIsWeb && (Platform.isIOS || Platform.isAndroid)) {
-      SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-        DeviceOrientation.portraitUp,
-        DeviceOrientation.portraitDown,
-      ]);
+    // Chỉ tắt wakelock & hiện lại thanh hệ thống khi KHÔNG còn VideoPlayerScreen mới thay thế (pushReplacement)
+    if (_activePlayerCount == 0) {
+      _setWakelock(false);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      if (!kIsWeb && (Platform.isIOS || Platform.isAndroid)) {
+        SystemChrome.setPreferredOrientations([
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+          DeviceOrientation.portraitUp,
+          DeviceOrientation.portraitDown,
+        ]);
+      }
     }
     _rootFocusNode.dispose();
     _playPauseFocusNode.dispose();
@@ -1536,20 +1609,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
     _errorRetryFocusNode.dispose();
     _countdownPlayFocusNode.dispose();
     _countdownCancelFocusNode.dispose();
-    for (final n in _channelFocusNodes) {
-      n.dispose();
-    }
-    _channelFocusNodes.clear();
-    for (final n in _episodeFocusNodes) {
-      n.dispose();
-    }
-    _episodeFocusNodes.clear();
+    _activeChannelFocusNode.dispose();
+    _activeEpisodeFocusNode.dispose();
+    _streamScrollController.dispose();
+    _episodeScrollController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final screenSize = MediaQuery.of(context).size;
+    final screenSize = MediaQuery.sizeOf(context);
 
     return PopScope(
       canPop: false,
@@ -1562,16 +1631,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
         autofocus: true,
         onKeyEvent: (node, event) {
           // Khi đang hiển thị thẻ Lỗi hoặc đếm ngược Tập tiếp theo (OSD đang ẩn),
-          // nhường D-pad & OK cho các nút TvFocusableCard trên overlay đó nhận sự kiện!
+          // nhường toàn bộ D-pad & OK (cả Down/Repeat/Up) cho các nút TvFocusableCard trên overlay đó!
           if (_hasError || (_nextCountdownSeconds > 0 && !_showControls)) {
-            if (event is KeyDownEvent &&
-                (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
-                    event.logicalKey == LogicalKeyboardKey.arrowRight ||
-                    event.logicalKey == LogicalKeyboardKey.arrowUp ||
-                    event.logicalKey == LogicalKeyboardKey.arrowDown ||
-                    event.logicalKey == LogicalKeyboardKey.select ||
-                    event.logicalKey == LogicalKeyboardKey.enter ||
-                    event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
+            if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+                event.logicalKey == LogicalKeyboardKey.arrowRight ||
+                event.logicalKey == LogicalKeyboardKey.arrowUp ||
+                event.logicalKey == LogicalKeyboardKey.arrowDown ||
+                event.logicalKey == LogicalKeyboardKey.select ||
+                event.logicalKey == LogicalKeyboardKey.enter ||
+                event.logicalKey == LogicalKeyboardKey.gameButtonA) {
               return KeyEventResult.ignored;
             }
           }
@@ -2147,53 +2215,63 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
                               style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
                             ),
                             const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              alignment: WrapAlignment.center,
-                              children: _effectiveChannels.map((ch) {
-                                final bool isCurrent = ch.url == _currentStreamUrl;
-                                return TvFocusableCard(
-                                  onTap: () => _switchChannel(ch),
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                    decoration: BoxDecoration(
-                                      color: isCurrent ? const Color(0xFFEF4444).withOpacity(0.3) : const Color(0xFF262626),
+                            Builder(
+                              builder: (_) {
+                                // Giới hạn tối đa 8 kênh lân cận trên màn hình lỗi để không bao giờ render 500-2000 thẻ gây OOM TV
+                                final all = _effectiveChannels;
+                                final curIdx = all.indexWhere((c) => c.url == _currentStreamUrl);
+                                final int start = curIdx < 0 ? 0 : (curIdx - 3).clamp(0, (all.length - 8).clamp(0, all.length));
+                                final int end = (start + 8).clamp(0, all.length);
+                                final subset = all.sublist(start, end);
+                                return Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  alignment: WrapAlignment.center,
+                                  children: subset.map((ch) {
+                                    final bool isCurrent = ch.url == _currentStreamUrl;
+                                    return TvFocusableCard(
+                                      onTap: () => _switchChannel(ch),
                                       borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: isCurrent ? Colors.redAccent : Colors.white24,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.play_circle_outline,
-                                          color: isCurrent ? Colors.redAccent : const Color(0xFF38BDF8),
-                                          size: 16,
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          ch.title,
-                                          style: TextStyle(
-                                            color: isCurrent ? Colors.white70 : Colors.white,
-                                            fontSize: 12,
-                                            fontWeight: isCurrent ? FontWeight.normal : FontWeight.bold,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: isCurrent ? const Color(0xFFEF4444).withOpacity(0.3) : const Color(0xFF262626),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: isCurrent ? Colors.redAccent : Colors.white24,
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                  ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.play_circle_outline,
+                                              color: isCurrent ? Colors.redAccent : const Color(0xFF38BDF8),
+                                              size: 16,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              ch.title,
+                                              style: TextStyle(
+                                                color: isCurrent ? Colors.white70 : Colors.white,
+                                                fontSize: 12,
+                                                fontWeight: isCurrent ? FontWeight.normal : FontWeight.bold,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
                                 );
-                              }).toList(),
+                              },
                             ),
                           ],
                           const SizedBox(height: 20),
                           TvFocusableCard(
                             focusNode: _errorRetryFocusNode,
                             autoFocus: true,
-                            onTap: _initPlayer,
+                            onTap: () => _initPlayer(resumePosition: _lastKnownPosition),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
                               color: const Color(0xFF38BDF8),
@@ -2390,12 +2468,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
 
               // 4. OSD OVERLAY CONTROLS (Top Bar, Bottom Timeline & Controls Below Progress Bar)
               ExcludeFocus(
-                excluding: !_showControls || _isScreenLocked,
+                excluding: !_showControls || _isScreenLocked || _hasError,
                 child: AnimatedOpacity(
-                  opacity: (_showControls && !_isScreenLocked) ? 1.0 : 0.0,
+                  opacity: (_showControls && !_isScreenLocked && !_hasError) ? 1.0 : 0.0,
                   duration: const Duration(milliseconds: 200),
                   child: IgnorePointer(
-                    ignoring: !_showControls || _isScreenLocked,
+                    ignoring: !_showControls || _isScreenLocked || _hasError,
                     child: SafeArea(
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2908,7 +2986,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
                                   if (!widget.isLive) ...[
                                     TvFocusableCard(
                                       focusNode: _replay10FocusNode,
-                                      onTap: () => _seekRelative(-10),
+                                      onTap: () => _seekDirectOffset(-10),
                                       scale: 1.15,
                                       borderRadius: BorderRadius.circular(24),
                                       child: Container(
@@ -2944,7 +3022,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
                                     const SizedBox(width: 12),
                                     TvFocusableCard(
                                       focusNode: _forward10FocusNode,
-                                      onTap: () => _seekRelative(10),
+                                      onTap: () => _seekDirectOffset(10),
                                       scale: 1.15,
                                       borderRadius: BorderRadius.circular(24),
                                       child: Container(
@@ -3268,17 +3346,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
                             ],
                           ),
                           const SizedBox(height: 10),
-                          Flexible(
+                          SizedBox(
+                            height: (_effectiveChannels.length * 46.0).clamp(52.0, 230.0),
                             child: ListView.separated(
-                              shrinkWrap: true,
+                              controller: _streamScrollController,
                               padding: EdgeInsets.zero,
                               itemCount: _effectiveChannels.length,
                               separatorBuilder: (_, __) => const SizedBox(height: 6),
                               itemBuilder: (context, index) {
                                 final ch = _effectiveChannels[index];
                                 final bool isSelected = ch.url == _currentStreamUrl;
-                                final node = index < _channelFocusNodes.length ? _channelFocusNodes[index] : null;
+                                final int activeIdx = _effectiveChannels.indexWhere((c) => c.url == _currentStreamUrl);
+                                final bool isInitialFocus = (activeIdx >= 0 && index == activeIdx) || (activeIdx < 0 && index == 0);
                                 return Focus(
+                                  canRequestFocus: false,
+                                  skipTraversal: true,
                                   onKeyEvent: (focusNode, event) {
                                     if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowLeft) {
                                       setState(() {
@@ -3291,52 +3373,51 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
                                     return KeyEventResult.ignored;
                                   },
                                   child: TvFocusableCard(
-                                    focusNode: node,
+                                    focusNode: isInitialFocus ? _activeChannelFocusNode : null,
                                     onTap: () {
                                       _switchChannel(ch);
-                                      _startHideControlsTimer(); // restart 5s idle timer
-                                      // Bảng không đóng ngay để người dùng test luồng mới
+                                      _startHideControlsTimer();
                                     },
                                     borderRadius: BorderRadius.circular(8),
                                     child: Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                                    decoration: BoxDecoration(
-                                      color: isSelected
-                                          ? const Color(0xFF0284C7).withOpacity(0.4)
-                                          : Colors.white.withOpacity(0.06),
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: isSelected ? const Color(0xFF38BDF8) : Colors.white12,
-                                        width: isSelected ? 1.5 : 0.8,
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                      decoration: BoxDecoration(
+                                        color: isSelected
+                                            ? const Color(0xFF0284C7).withOpacity(0.4)
+                                            : Colors.white.withOpacity(0.06),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: isSelected ? const Color(0xFF38BDF8) : Colors.white12,
+                                          width: isSelected ? 1.5 : 0.8,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            isSelected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                                            color: isSelected ? const Color(0xFF38BDF8) : Colors.white38,
+                                            size: 16,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              ch.title,
+                                              style: TextStyle(
+                                                color: isSelected ? Colors.white : Colors.white70,
+                                                fontSize: 12,
+                                                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                                              ),
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                    child: Row(
-                                      children: [
-                                        Icon(
-                                          isSelected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                                          color: isSelected ? const Color(0xFF38BDF8) : Colors.white38,
-                                          size: 16,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            ch.title,
-                                            style: TextStyle(
-                                              color: isSelected ? Colors.white : Colors.white70,
-                                              fontSize: 12,
-                                              fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                                            ),
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
                                   ),
-                                ),
-                              );
-                            },
+                                );
+                              },
                             ),
                           ),
                         ],
@@ -3417,68 +3498,85 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> with WidgetsBindi
                             ],
                           ),
                           const SizedBox(height: 12),
-                          Flexible(
-                            child: GridView.builder(
-                              shrinkWrap: true,
-                              padding: EdgeInsets.zero,
-                              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                                maxCrossAxisExtent: 80,
-                                crossAxisSpacing: 8,
-                                mainAxisSpacing: 8,
-                                mainAxisExtent: 38,
-                              ),
-                              itemCount: widget.episodes!.length,
-                              itemBuilder: (context, index) {
-                                final ep = widget.episodes![index];
-                                final bool isSelected = ep.episode == widget.episode ||
-                                    (widget.currentEpisodeIndex >= 0 && index == widget.currentEpisodeIndex);
-                                final node = index < _episodeFocusNodes.length ? _episodeFocusNodes[index] : null;
-                                return Focus(
-                                  onKeyEvent: (focusNode, event) {
-                                    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowLeft && index % 5 == 0) {
-                                      setState(() {
-                                        _showEpisodeSelector = false;
-                                      });
-                                      _episodesButtonFocusNode.requestFocus();
-                                      _startHideControlsTimer();
-                                      return KeyEventResult.handled;
-                                    }
-                                    return KeyEventResult.ignored;
-                                  },
-                                  child: TvFocusableCard(
-                                    focusNode: node,
-                                    onTap: () {
-                                      setState(() {
-                                        _showEpisodeSelector = false;
-                                      });
-                                      widget.onSelectEpisode?.call(index);
-                                    },
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: Container(
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        color: isSelected
-                                            ? const Color(0xFF0284C7)
-                                            : Colors.white.withOpacity(0.08),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: isSelected ? const Color(0xFF38BDF8) : Colors.white12,
-                                          width: isSelected ? 1.5 : 0.8,
-                                        ),
-                                      ),
-                                      child: Text(
-                                        'Tập ${ep.episode}',
-                                        style: TextStyle(
-                                          color: isSelected ? Colors.white : Colors.white70,
-                                          fontSize: 12,
-                                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
+                          Builder(
+                            builder: (_) {
+                              final double panelWidth = screenSize.width < 500 ? screenSize.width - 32 : 440;
+                              final int crossAxisCount = ((panelWidth - 32) / 88).floor().clamp(3, 6);
+                              final int rows = (widget.episodes!.length / crossAxisCount).ceil();
+                              final double gridHeight = (rows * 46.0).clamp(46.0, 232.0);
+                              int activeIdx = widget.currentEpisodeIndex;
+                              if (activeIdx < 0 && widget.episode > 0) {
+                                activeIdx = widget.episodes!.indexWhere((e) => e.episode == widget.episode);
+                              }
+                              return SizedBox(
+                                height: gridHeight,
+                                child: GridView.builder(
+                                  controller: _episodeScrollController,
+                                  padding: EdgeInsets.zero,
+                                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: crossAxisCount,
+                                    crossAxisSpacing: 8,
+                                    mainAxisSpacing: 8,
+                                    mainAxisExtent: 38,
                                   ),
-                                );
-                              },
-                            ),
+                                  itemCount: widget.episodes!.length,
+                                  itemBuilder: (context, index) {
+                                    final ep = widget.episodes![index];
+                                    final bool isSelected = ep.episode == widget.episode ||
+                                        (widget.currentEpisodeIndex >= 0 && index == widget.currentEpisodeIndex);
+                                    final bool isInitialFocus = (activeIdx >= 0 && index == activeIdx) || (activeIdx < 0 && index == 0);
+                                    return Focus(
+                                      canRequestFocus: false,
+                                      skipTraversal: true,
+                                      onKeyEvent: (focusNode, event) {
+                                        if (event is KeyDownEvent &&
+                                            event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+                                            index % crossAxisCount == 0) {
+                                          setState(() {
+                                            _showEpisodeSelector = false;
+                                          });
+                                          _episodesButtonFocusNode.requestFocus();
+                                          _startHideControlsTimer();
+                                          return KeyEventResult.handled;
+                                        }
+                                        return KeyEventResult.ignored;
+                                      },
+                                      child: TvFocusableCard(
+                                        focusNode: isInitialFocus ? _activeEpisodeFocusNode : null,
+                                        onTap: () {
+                                          setState(() {
+                                            _showEpisodeSelector = false;
+                                          });
+                                          _triggerEpisodeCallback(() => widget.onSelectEpisode?.call(index));
+                                        },
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Container(
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: isSelected
+                                                ? const Color(0xFF0284C7)
+                                                : Colors.white.withOpacity(0.08),
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color: isSelected ? const Color(0xFF38BDF8) : Colors.white12,
+                                              width: isSelected ? 1.5 : 0.8,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            'Tập ${ep.episode}',
+                                            style: TextStyle(
+                                              color: isSelected ? Colors.white : Colors.white70,
+                                              fontSize: 12,
+                                              fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              );
+                            },
                           ),
                         ],
                       ),

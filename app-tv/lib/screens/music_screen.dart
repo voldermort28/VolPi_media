@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -44,17 +47,68 @@ class MusicScreenState extends State<MusicScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   final FocusNode _firstCardFocusNode = FocusNode(debugLabel: 'MusicFirstCard');
+  final FocusNode _searchCardFocusNode = FocusNode(debugLabel: 'MusicSearchCard');
+  final FocusNode _searchTextFieldFocusNode = FocusNode(debugLabel: 'MusicSearchInput');
+  bool _isSearchActive = false;
+
+  // Lightweight audio-state listener (avoids per-track StreamBuilders rebuilding 5x/sec on position ticks)
+  StreamSubscription<MediaItem?>? _mediaItemSub;
+  StreamSubscription<PlaybackState>? _playbackStateSub;
+  String? _currentAudioMediaId;
+  bool _isAudioPlaying = false;
+  bool _isAudioBuffering = false;
+
   FocusNode get firstCardFocusNode => _firstCardFocusNode;
 
   @override
   void initState() {
     super.initState();
+    _searchTextFieldFocusNode.addListener(() {
+      if (mounted && !_searchTextFieldFocusNode.hasFocus && _isSearchActive) {
+        setState(() {
+          _isSearchActive = false;
+        });
+      }
+    });
+
+    final handler = VolPiAudioHandler.instance;
+    _currentAudioMediaId = handler.mediaItem.value?.id;
+    final initialState = handler.playbackState.value;
+    _isAudioPlaying = initialState.playing;
+    _isAudioBuffering = initialState.processingState == AudioProcessingState.buffering ||
+        initialState.processingState == AudioProcessingState.loading;
+
+    _mediaItemSub = handler.mediaItem.listen((item) {
+      final nextId = item?.id;
+      if (mounted && nextId != _currentAudioMediaId) {
+        setState(() {
+          _currentAudioMediaId = nextId;
+        });
+      }
+    });
+
+    _playbackStateSub = handler.playbackState.listen((state) {
+      final nextPlaying = state.playing;
+      final nextBuffering = state.processingState == AudioProcessingState.buffering ||
+          state.processingState == AudioProcessingState.loading;
+      if (mounted && (nextPlaying != _isAudioPlaying || nextBuffering != _isAudioBuffering)) {
+        setState(() {
+          _isAudioPlaying = nextPlaying;
+          _isAudioBuffering = nextBuffering;
+        });
+      }
+    });
+
     _loadSources();
   }
 
   @override
   void dispose() {
+    _mediaItemSub?.cancel();
+    _playbackStateSub?.cancel();
     _firstCardFocusNode.dispose();
+    _searchCardFocusNode.dispose();
+    _searchTextFieldFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -81,7 +135,19 @@ class MusicScreenState extends State<MusicScreen> {
       });
 
       if (allSources.isNotEmpty) {
-        _autoSelectSourceForSubTab(forceRefresh: forceRefresh);
+        // Giữ nguyên nguồn người dùng đã chọn khi Refresh nếu vẫn tồn tại
+        final prevId = _selectedSource?.id;
+        final existing = prevId == null
+            ? null
+            : allSources.cast<GDriveSourceModel?>().firstWhere(
+                  (s) => s?.id == prevId,
+                  orElse: () => null,
+                );
+        if (existing != null) {
+          _selectSource(existing, forceRefresh: forceRefresh);
+        } else {
+          _autoSelectSourceForSubTab(forceRefresh: forceRefresh);
+        }
       } else {
         setState(() {
           _selectedSource = null;
@@ -314,32 +380,36 @@ class MusicScreenState extends State<MusicScreen> {
             ),
           ],
         ),
-        content: SizedBox(
-          width: 440,
-          child: _sources.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
-                  child: Text(
-                    'Chưa có nguồn công khai nào.\nVui lòng vào website quản trị https://stremio.laboon.vn/gdrive để tick chọn "Đây là nguồn công khai".',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                )
-              : ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: _sources.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (ctx, index) {
-                    final source = _sources[index];
-                    final isSelected = source.id == _selectedSource?.id;
-                    final activeColor = isVideoMode ? const Color(0xFFF59E0B) : const Color(0xFF38BDF8);
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(dialogCtx).height * 0.65,
+          ),
+          child: SizedBox(
+            width: 440,
+            child: _sources.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Text(
+                      'Chưa có nguồn công khai nào.\nVui lòng vào website quản trị https://stremio.laboon.vn/gdrive để tick chọn "Đây là nguồn công khai".',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: _sources.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (ctx, index) {
+                      final source = _sources[index];
+                      final isSelected = source.id == _selectedSource?.id;
+                      final activeColor = isVideoMode ? const Color(0xFFF59E0B) : const Color(0xFF38BDF8);
 
-                    return InkWell(
-                      onTap: () {
-                        Navigator.of(dialogCtx).pop();
-                        _selectSource(source);
-                      },
-                      borderRadius: BorderRadius.circular(10),
+                      return TvFocusableCard(
+                        onTap: () {
+                          Navigator.of(dialogCtx).pop();
+                          _selectSource(source);
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        focusBorderColor: activeColor,
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                         decoration: BoxDecoration(
@@ -385,6 +455,7 @@ class MusicScreenState extends State<MusicScreen> {
                     );
                   },
                 ),
+          ),
         ),
       ),
     );
@@ -415,7 +486,7 @@ class MusicScreenState extends State<MusicScreen> {
 
   Widget _buildTopBar() {
     final activeThemeColor = _mediaSubTab == 0 ? const Color(0xFF38BDF8) : const Color(0xFFF59E0B);
-    final bool isNarrow = MediaQuery.of(context).size.width < 680;
+    final bool isNarrow = MediaQuery.sizeOf(context).width < 680;
 
     final segmented = Container(
       decoration: BoxDecoration(
@@ -479,60 +550,120 @@ class MusicScreenState extends State<MusicScreen> {
       ),
     );
 
-    final searchBox = Container(
-      height: 38,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFF334155)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.search_rounded, color: Colors.white54, size: 18),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: _searchController,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-              decoration: InputDecoration(
-                hintText: _mediaSubTab == 0 ? 'Tìm bài hát hoặc album...' : 'Tìm video hoặc phim...',
-                hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
-                border: InputBorder.none,
-                isDense: true,
-                contentPadding: EdgeInsets.zero,
+    final searchBox = _isSearchActive
+        ? Container(
+            height: 38,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: activeThemeColor, width: 1.5),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.search_rounded, color: activeThemeColor, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    focusNode: _searchTextFieldFocusNode,
+                    autofocus: true,
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    decoration: InputDecoration(
+                      hintText: _mediaSubTab == 0 ? 'Tìm bài hát hoặc album...' : 'Tìm video hoặc phim...',
+                      hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
+                      border: InputBorder.none,
+                      isDense: true,
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                    onChanged: (val) {
+                      setState(() {
+                        _searchQuery = val.trim().toLowerCase();
+                      });
+                    },
+                    onSubmitted: (_) {
+                      setState(() => _isSearchActive = false);
+                      _searchCardFocusNode.requestFocus();
+                    },
+                  ),
+                ),
+                if (_searchQuery.isNotEmpty)
+                  GestureDetector(
+                    onTap: () {
+                      setState(() {
+                        _searchQuery = '';
+                        _searchController.clear();
+                      });
+                    },
+                    child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
+                  ),
+              ],
+            ),
+          )
+        : TvFocusableCard(
+            focusNode: _searchCardFocusNode,
+            onTap: () {
+              setState(() => _isSearchActive = true);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _searchTextFieldFocusNode.requestFocus();
+              });
+            },
+            borderRadius: BorderRadius.circular(8),
+            focusBorderColor: activeThemeColor,
+            child: Container(
+              height: 38,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFF334155)),
               ),
-              onChanged: (val) {
-                setState(() {
-                  _searchQuery = val.trim().toLowerCase();
-                });
-              },
+              child: Row(
+                children: [
+                  const Icon(Icons.search_rounded, color: Colors.white54, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _searchQuery.isEmpty
+                          ? (_mediaSubTab == 0 ? 'Tìm bài hát hoặc album...' : 'Tìm video hoặc phim...')
+                          : _searchController.text,
+                      style: TextStyle(
+                        color: _searchQuery.isEmpty ? Colors.white38 : Colors.white,
+                        fontSize: 12,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (_searchQuery.isNotEmpty)
+                    GestureDetector(
+                      onTap: () {
+                        setState(() {
+                          _searchQuery = '';
+                          _searchController.clear();
+                        });
+                      },
+                      child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
+                    ),
+                ],
+              ),
             ),
-          ),
-          if (_searchQuery.isNotEmpty)
-            GestureDetector(
-              onTap: () {
-                setState(() {
-                  _searchQuery = '';
-                  _searchController.clear();
-                });
-              },
-              child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
-            ),
-        ],
-      ),
-    );
+          );
 
-    final refreshButton = IconButton(
-      icon: Icon(Icons.refresh_rounded, color: activeThemeColor, size: 20),
-      tooltip: 'Làm mới',
-      onPressed: () {
+    final refreshButton = TvFocusableCard(
+      onTap: () {
         if (_breadcrumbs.isNotEmpty) {
           _loadFolder(_breadcrumbs.last['id']!, forceRefresh: true);
         } else {
           _loadSources(forceRefresh: true);
         }
       },
+      borderRadius: BorderRadius.circular(8),
+      focusBorderColor: activeThemeColor,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Icon(Icons.refresh_rounded, color: activeThemeColor, size: 20),
+      ),
     );
 
     return Container(
@@ -1138,146 +1269,130 @@ class MusicScreenState extends State<MusicScreen> {
     final ext = _parseAudioExt(name);
     final streamUrl = widget.apiService.getGDriveStreamUrl(track.id, fileName: track.name);
     final handler = VolPiAudioHandler.instance;
+    final bool isCurrent = _currentAudioMediaId != null && _currentAudioMediaId == streamUrl;
+    final bool isPlaying = isCurrent && _isAudioPlaying;
+    final bool isBuffering = isCurrent && _isAudioBuffering;
 
-    return StreamBuilder<MediaItem?>(
-      stream: handler.mediaItem,
-      builder: (context, mediaSnap) {
-        final currentMedia = mediaSnap.data;
-        final bool isCurrent = currentMedia != null && currentMedia.id == streamUrl;
-
-        return StreamBuilder<PlaybackState>(
-          stream: handler.playbackState,
-          builder: (context, stateSnap) {
-            final state = stateSnap.data;
-            final isPlaying = isCurrent && (state?.playing ?? false);
-            final isBuffering = isCurrent &&
-                (state?.processingState == AudioProcessingState.buffering ||
-                    state?.processingState == AudioProcessingState.loading);
-
-            return Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              child: TvFocusableCard(
-                focusNode: isFirst ? _firstCardFocusNode : null,
-                onTap: () {
-                  if (isCurrent) {
-                    if (isPlaying) {
-                      handler.pause();
-                    } else {
-                      handler.play();
-                    }
-                  } else {
-                    _playTrack(track, currentList);
-                  }
-                },
-                borderRadius: BorderRadius.circular(10),
-                focusBorderColor: const Color(0xFF38BDF8),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: isCurrent ? const Color(0xFF0284C7).withOpacity(0.22) : const Color(0xFF1E293B).withOpacity(0.4),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: isCurrent ? const Color(0xFF38BDF8).withOpacity(0.8) : Colors.white.withOpacity(0.06),
-                      width: isCurrent ? 1.5 : 1.0,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      // Track Number Badge / Equalizer / Loading Spinner
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: isCurrent ? const Color(0xFF0284C7) : const Color(0xFF0F172A),
-                          borderRadius: BorderRadius.circular(7),
-                        ),
-                        child: Center(
-                          child: isBuffering
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                                  ),
-                                )
-                              : (isPlaying
-                                  ? const Icon(Icons.equalizer_rounded, color: Colors.white, size: 18)
-                                  : Text(
-                                      '${index + 1}',
-                                      style: TextStyle(
-                                        color: isCurrent ? Colors.white : const Color(0xFF38BDF8),
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 12,
-                                      ),
-                                    )),
-                        ),
-                      ),
-
-                      const SizedBox(width: 12),
-
-                      // Title and Size
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      child: TvFocusableCard(
+        focusNode: isFirst ? _firstCardFocusNode : null,
+        onTap: () {
+          if (isCurrent) {
+            if (isPlaying) {
+              handler.pause();
+            } else {
+              handler.play();
+            }
+          } else {
+            _playTrack(track, currentList);
+          }
+        },
+        borderRadius: BorderRadius.circular(10),
+        focusBorderColor: const Color(0xFF38BDF8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: isCurrent ? const Color(0xFF0284C7).withOpacity(0.22) : const Color(0xFF1E293B).withOpacity(0.4),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isCurrent ? const Color(0xFF38BDF8).withOpacity(0.8) : Colors.white.withOpacity(0.06),
+              width: isCurrent ? 1.5 : 1.0,
+            ),
+          ),
+          child: Row(
+            children: [
+              // Track Number Badge / Equalizer / Loading Spinner
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: isCurrent ? const Color(0xFF0284C7) : const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Center(
+                  child: isBuffering
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                          ),
+                        )
+                      : (isPlaying
+                          ? const Icon(Icons.equalizer_rounded, color: Colors.white, size: 18)
+                          : Text(
+                              '${index + 1}',
                               style: TextStyle(
-                                color: isCurrent ? const Color(0xFF38BDF8) : Colors.white,
-                                fontSize: 13,
-                                fontWeight: isCurrent ? FontWeight.bold : FontWeight.w600,
+                                color: isCurrent ? Colors.white : const Color(0xFF38BDF8),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 2),
-                            Row(
-                              children: [
-                                Text(
-                                  track.formattedSize,
-                                  style: const TextStyle(color: Colors.white54, fontSize: 10),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                                  decoration: BoxDecoration(
-                                    color: ext == 'FLAC' ? const Color(0xFF0284C7).withOpacity(0.2) : Colors.white10,
-                                    borderRadius: BorderRadius.circular(3),
-                                  ),
-                                  child: Text(
-                                    ext,
-                                    style: TextStyle(
-                                      color: ext == 'FLAC' ? const Color(0xFF38BDF8) : Colors.white60,
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      // Action Status Icon
-                      Icon(
-                        isBuffering
-                            ? Icons.hourglass_top_rounded
-                            : (isPlaying
-                                ? Icons.pause_circle_filled_rounded
-                                : (isCurrent ? Icons.play_circle_filled_rounded : Icons.play_circle_outline_rounded)),
-                        color: const Color(0xFF38BDF8),
-                        size: 26,
-                      ),
-                    ],
-                  ),
+                            )),
                 ),
               ),
-            );
-          },
-        );
-      },
+
+              const SizedBox(width: 12),
+
+              // Title and Size
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: TextStyle(
+                        color: isCurrent ? const Color(0xFF38BDF8) : Colors.white,
+                        fontSize: 13,
+                        fontWeight: isCurrent ? FontWeight.bold : FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Text(
+                          track.formattedSize,
+                          style: const TextStyle(color: Colors.white54, fontSize: 10),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: ext == 'FLAC' ? const Color(0xFF0284C7).withOpacity(0.2) : Colors.white10,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: Text(
+                            ext,
+                            style: TextStyle(
+                              color: ext == 'FLAC' ? const Color(0xFF38BDF8) : Colors.white60,
+                              fontSize: 9,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+
+              // Action Status Icon
+              Icon(
+                isBuffering
+                    ? Icons.hourglass_top_rounded
+                    : (isPlaying
+                        ? Icons.pause_circle_filled_rounded
+                        : (isCurrent ? Icons.play_circle_filled_rounded : Icons.play_circle_outline_rounded)),
+                color: const Color(0xFF38BDF8),
+                size: 26,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1313,29 +1428,31 @@ class MusicScreenState extends State<MusicScreen> {
                 children: [
                   // Dual-Layer Thin Buffer & Live Position Bar at Top
                   if (dur.inMilliseconds > 0)
-                    StreamBuilder<Duration>(
-                      stream: handler.player.positionStream,
-                      initialData: handler.player.position,
-                      builder: (context, posSnap) {
-                        final pos = posSnap.data ?? state?.position ?? Duration.zero;
-                        return SizedBox(
-                          height: 2.5,
-                          width: double.infinity,
-                          child: Stack(
-                            children: [
-                              Container(color: const Color(0xFF262626)),
-                              FractionallySizedBox(
-                                widthFactor: (buffered.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0),
-                                child: Container(color: const Color(0xFF38BDF8).withOpacity(0.35)),
-                              ),
-                              FractionallySizedBox(
-                                widthFactor: (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0),
-                                child: Container(color: const Color(0xFF38BDF8)),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
+                    RepaintBoundary(
+                      child: StreamBuilder<Duration>(
+                        stream: handler.player.positionStream,
+                        initialData: handler.player.position,
+                        builder: (context, posSnap) {
+                          final pos = posSnap.data ?? state?.position ?? Duration.zero;
+                          return SizedBox(
+                            height: 2.5,
+                            width: double.infinity,
+                            child: Stack(
+                              children: [
+                                Container(color: const Color(0xFF262626)),
+                                FractionallySizedBox(
+                                  widthFactor: (buffered.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0),
+                                  child: Container(color: const Color(0xFF38BDF8).withOpacity(0.35)),
+                                ),
+                                FractionallySizedBox(
+                                  widthFactor: (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0),
+                                  child: Container(color: const Color(0xFF38BDF8)),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                     ),
 
                   Padding(
@@ -1366,6 +1483,13 @@ class MusicScreenState extends State<MusicScreen> {
                                             fit: BoxFit.cover,
                                             memCacheWidth: 100,
                                             memCacheHeight: 100,
+                                            fadeInDuration: Duration.zero,
+                                            fadeOutDuration: Duration.zero,
+                                            errorWidget: (_, __, ___) => const Icon(
+                                              Icons.music_note_rounded,
+                                              color: Color(0xFF38BDF8),
+                                              size: 24,
+                                            ),
                                           )
                                         : const Icon(Icons.music_note_rounded, color: Color(0xFF38BDF8), size: 24),
                                   ),
@@ -1463,8 +1587,8 @@ class MusicScreenState extends State<MusicScreen> {
                           ),
                         ),
 
-                        // Volume Slider on Desktop / Wide screens
-                        if (MediaQuery.of(context).size.width >= 700) ...[
+                        // Volume Slider on Desktop / macOS / Web only (Android TV uses hardware remote volume)
+                        if (MediaQuery.sizeOf(context).width >= 700 && (kIsWeb || !Platform.isAndroid)) ...[
                           const SizedBox(width: 8),
                           StreamBuilder<double>(
                             stream: handler.volumeStream,

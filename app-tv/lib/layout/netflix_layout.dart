@@ -39,6 +39,9 @@ class NetflixLayout extends StatefulWidget {
 
   const NetflixLayout({super.key, required this.apiService});
 
+  /// Tín hiệu xả tab không hoạt động ngay khi Android TV cảnh báo thiếu RAM (didHaveMemoryPressure)
+  static final ValueNotifier<int> memoryPressureNotifier = ValueNotifier<int>(0);
+
   @override
   State<NetflixLayout> createState() => _NetflixLayoutState();
 }
@@ -72,22 +75,24 @@ class _NetflixLayoutState extends State<NetflixLayout> {
 
   _AppTab get _currentTab => _visibleTabs[_currentTabIndex.clamp(0, _visibleTabs.length - 1)];
 
-  List<Map<String, dynamic>> get _navMenuItems => _visibleTabs.map((tab) {
-        switch (tab) {
-          case _AppTab.home:
-            return {'icon': Icons.home_rounded, 'label': 'Trang chủ'};
-          case _AppTab.xoilac:
-            return {'icon': Icons.sports_soccer_rounded, 'label': 'Xôi Lạc TV'};
-          case _AppTab.footballAggregate:
-            return {'icon': Icons.sports_rounded, 'label': 'Tổng Hợp Bóng Đá'};
-          case _AppTab.anime:
-            return {'icon': Icons.auto_awesome_rounded, 'label': 'Anime & Phim'};
-          case _AppTab.iptv:
-            return {'icon': Icons.live_tv_rounded, 'label': 'Truyền Hình (IPTV)'};
-          case _AppTab.music:
-            return {'icon': Icons.music_note_rounded, 'label': 'Nghe Nhạc'};
-        }
-      }).toList();
+  static const List<Map<String, dynamic>> _cachedNavMenuItems = kShowXoilacTab
+      ? [
+          {'icon': Icons.home_rounded, 'label': 'Trang chủ'},
+          {'icon': Icons.sports_soccer_rounded, 'label': 'Xôi Lạc TV'},
+          {'icon': Icons.sports_rounded, 'label': 'Tổng Hợp Bóng Đá'},
+          {'icon': Icons.auto_awesome_rounded, 'label': 'Anime & Phim'},
+          {'icon': Icons.live_tv_rounded, 'label': 'Truyền Hình (IPTV)'},
+          {'icon': Icons.music_note_rounded, 'label': 'Nghe Nhạc'},
+        ]
+      : [
+          {'icon': Icons.home_rounded, 'label': 'Trang chủ'},
+          {'icon': Icons.sports_rounded, 'label': 'Tổng Hợp Bóng Đá'},
+          {'icon': Icons.auto_awesome_rounded, 'label': 'Anime & Phim'},
+          {'icon': Icons.live_tv_rounded, 'label': 'Truyền Hình (IPTV)'},
+          {'icon': Icons.music_note_rounded, 'label': 'Nghe Nhạc'},
+        ];
+
+  List<Map<String, dynamic>> get _navMenuItems => _cachedNavMenuItems;
 
   // Tab GlobalKeys to trigger reloads from Header bar
   final GlobalKey<NetflixHomeScreenState> _homeKey = GlobalKey<NetflixHomeScreenState>();
@@ -107,17 +112,30 @@ class _NetflixLayoutState extends State<NetflixLayout> {
   @override
   void initState() {
     super.initState();
+    NetflixLayout.memoryPressureNotifier.addListener(_onMemoryPressure);
     // Trì hoãn đồng bộ nền 2.5s sau khi màn hình chính lên hình để tránh tranh chấp CPU/RAM lúc mở app TV.
     // Không tự bật popup cập nhật khi mở app; người dùng tự kiểm tra bằng nút "Cập nhật ứng dụng".
     _startupSyncTimer = Timer(const Duration(milliseconds: 2500), () {
       if (mounted) {
-        SyncService.init(widget.apiService.baseUrl);
+        SyncService.init(widget.apiService.baseUrl, client: widget.apiService.client);
       }
+    });
+  }
+
+  void _onMemoryPressure() {
+    if (!mounted || _mountedTabOrder.length <= 1) return;
+    setState(() {
+      final keep = _currentTabIndex.clamp(0, _visibleTabs.length - 1);
+      _mountedTabOrder
+        ..clear()
+        ..add(keep);
+      _lastContentFocusPerTab.removeWhere((tabIdx, _) => tabIdx != keep);
     });
   }
 
   @override
   void dispose() {
+    NetflixLayout.memoryPressureNotifier.removeListener(_onMemoryPressure);
     _startupSyncTimer?.cancel();
     for (final node in _sidebarFocusNodes) {
       node.dispose();
@@ -128,7 +146,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
 
   Future<void> _checkOtaUpdate({bool silent = false}) async {
     try {
-      final updateInfo = await UpdateService.checkForUpdate();
+      final updateInfo = await UpdateService.checkForUpdate(client: widget.apiService.client);
       if (!mounted) return;
       if (updateInfo != null && updateInfo.hasUpdate) {
         UpdateDialog.show(context, updateInfo, isManual: !silent);
@@ -181,33 +199,32 @@ class _NetflixLayoutState extends State<NetflixLayout> {
   }
 
   void _selectTab(int idx) {
+    final int safeIdx = idx.clamp(0, _visibleTabs.length - 1);
     final int maxMounted = (!kIsWeb && Platform.isAndroid) ? 2 : 4;
-    final bool tabChanged = _currentTabIndex != idx;
+    bool didEvict = false;
     setState(() {
-      _currentTabIndex = idx;
-      _mountedTabOrder.remove(idx);
-      _mountedTabOrder.add(idx);
+      _currentTabIndex = safeIdx;
+      _mountedTabOrder.remove(safeIdx);
+      _mountedTabOrder.add(safeIdx);
       while (_mountedTabOrder.length > maxMounted) {
         final evicted = _mountedTabOrder.removeAt(0);
         _lastContentFocusPerTab.remove(evicted);
+        didEvict = true;
       }
     });
-    if (tabChanged && !kIsWeb && Platform.isAndroid) {
-      // Giải phóng bitmap ảnh của tab cũ trên Android TV để giữ RAM luôn nhẹ
-      PaintingBinding.instance.imageCache.clear();
+    if (didEvict && !kIsWeb && Platform.isAndroid) {
+      // Đợi tab cũ unmount xong ở frame kế tiếp rồi mới xả imageCache (tránh làm mất ảnh tab hiện tại)
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        PaintingBinding.instance.imageCache.clear();
+      });
     }
   }
 
-  /// Chuyển focus từ sidebar sang vùng nội dung một cách ổn định:
-  /// 1. Ưu tiên quay lại thẻ đã focus trước đó nếu nó vẫn còn hợp lệ và đang hiển thị trên màn hình.
-  /// 2. Nếu không, chọn thẻ đang hiển thị gần nhất với vị trí mục sidebar (ngang hàng, sát mép trái).
-  /// Tránh trường hợp focus nhảy tới thẻ đã cuộn khuất / thuộc tab cũ khiến trang cuộn lung tung.
-  /// Chuyển focus từ sidebar sang vùng nội dung một cách xác định và mượt mà:
-  /// 1. Nếu cùng tab và thẻ đã focus trước đó vẫn đang hiển thị: quay lại đúng thẻ đó.
-  /// 2. Nếu chuyển tab hoặc thẻ cũ không còn hiển thị: focus trực tiếp vào điểm đón chính (primary node) của tab.
-  /// 3. Fallback: Chọn thẻ trên cùng - bên trái nhất đang hiển thị trong viewport.
+  bool _isSidebarFocused() => _sidebarFocusNodes.any((n) => n.hasFocus);
+
+  /// Chuyển focus từ sidebar sang vùng nội dung một cách xác định và mượt mà
   void _moveFocusToContent() {
-    final Size screen = MediaQuery.of(context).size;
+    final Size screen = MediaQuery.sizeOf(context);
     const double contentLeft = 68.0;
 
     Rect? getNodeRect(FocusNode node) {
@@ -220,6 +237,8 @@ class _NetflixLayoutState extends State<NetflixLayout> {
     }
 
     bool isUsable(FocusNode node) {
+      final ctx = node.context;
+      if (ctx == null || !ctx.mounted) return false;
       if (!node.canRequestFocus || node.skipTraversal || node is FocusScopeNode) return false;
       return getNodeRect(node) != null;
     }
@@ -345,12 +364,13 @@ class _NetflixLayoutState extends State<NetflixLayout> {
 
   Future<void> _refreshActiveTab() async {
     if (_isRefreshingHeader) return;
+    _lastContentFocusPerTab.remove(_currentTabIndex);
     setState(() {
       _isRefreshingHeader = true;
     });
 
     try {
-      SyncService.syncFull(widget.apiService.baseUrl);
+      SyncService.syncFull(widget.apiService.baseUrl, client: widget.apiService.client);
       switch (_currentTab) {
         case _AppTab.home:
           await _homeKey.currentState?.refresh();
@@ -401,10 +421,10 @@ class _NetflixLayoutState extends State<NetflixLayout> {
 
   @override
   Widget build(BuildContext context) {
-    final double screenWidth = MediaQuery.of(context).size.width;
+    final double screenWidth = MediaQuery.sizeOf(context).width;
     // Compact mobile (iPhone & Android Phone): Top header + 1-hand Bottom Navigation Bar + Drawer
     final bool isPhoneMode = screenWidth < 700;
-    final bool isDrawerMode = Platform.isIOS || screenWidth < 750;
+    final bool isDrawerMode = (!kIsWeb && Platform.isIOS) || screenWidth < 750;
     final bool isMusicTab = _currentTab == _AppTab.music;
 
     // Map visible tabs <-> 5 bottom nav items (Trang chủ, Bóng đá, Anime, IPTV, Nhạc)
@@ -514,36 +534,38 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                     // 1. Main Content Area (Offset by 68px for the collapsed rail)
                     Positioned.fill(
                       left: 68,
-                      child: Column(
-                        children: [
-                          Expanded(
-                            child: Focus(
-                              onKeyEvent: (node, event) {
-                                if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
-                                    event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                                  final primary = FocusManager.instance.primaryFocus;
-                                  if (primary?.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
-                                    return KeyEventResult.ignored;
-                                  }
-                                  final moved = primary?.focusInDirection(TraversalDirection.left) ?? false;
-                                  if (!moved) {
-                                    if (primary != null) {
-                                      _lastContentFocusPerTab[_currentTabIndex] = primary;
-                                    }
-                                    _sidebarFocusNodes[_currentTabIndex.clamp(0, _visibleTabs.length - 1)].requestFocus();
-                                  }
-                                  return KeyEventResult.handled;
-                                }
-                                return KeyEventResult.ignored;
-                              },
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        onKeyEvent: (node, event) {
+                          if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+                              event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                            final primary = FocusManager.instance.primaryFocus;
+                            if (primary?.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
+                              return KeyEventResult.ignored;
+                            }
+                            final moved = primary?.focusInDirection(TraversalDirection.left) ?? false;
+                            if (!moved) {
+                              if (primary != null) {
+                                _lastContentFocusPerTab[_currentTabIndex] = primary;
+                              }
+                              _sidebarFocusNodes[_currentTabIndex.clamp(0, _visibleTabs.length - 1)].requestFocus();
+                            }
+                            return KeyEventResult.handled;
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        child: Column(
+                          children: [
+                            Expanded(
                               child: FocusScope(
                                 node: _contentFocusScopeNode,
                                 child: _buildIndexedTabContent(),
                               ),
                             ),
-                          ),
-                          if (!isMusicTab) _buildGlobalMiniPlayer(),
-                        ],
+                            if (!isMusicTab) _buildGlobalMiniPlayer(),
+                          ],
+                        ),
                       ),
                     ),
 
@@ -582,11 +604,11 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         final item = mediaSnap.data;
         if (item == null) return const SizedBox.shrink();
 
-        return StreamBuilder<PlaybackState>(
-          stream: handler.playbackState,
+        return StreamBuilder<bool>(
+          stream: handler.playbackState.map((s) => s.playing).distinct(),
+          initialData: handler.playbackState.value.playing,
           builder: (context, stateSnap) {
-            final state = stateSnap.data;
-            final playing = state?.playing ?? false;
+            final playing = stateSnap.data ?? false;
             final dur = item.duration ?? Duration.zero;
 
             return Container(
@@ -675,18 +697,20 @@ class _NetflixLayoutState extends State<NetflixLayout> {
                     ),
                   ),
                   if (dur.inMilliseconds > 0 && handler.hasActivePlayer)
-                    StreamBuilder<Duration>(
-                      stream: handler.player.positionStream,
-                      builder: (_, posSnap) {
-                        final pos = posSnap.data ?? Duration.zero;
-                        final pct = (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0);
-                        return LinearProgressIndicator(
-                          value: pct,
-                          minHeight: 2,
-                          backgroundColor: Colors.white12,
-                          valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
-                        );
-                      },
+                    RepaintBoundary(
+                      child: StreamBuilder<Duration>(
+                        stream: handler.player.positionStream,
+                        builder: (_, posSnap) {
+                          final pos = posSnap.data ?? Duration.zero;
+                          final pct = (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0);
+                          return LinearProgressIndicator(
+                            value: pct,
+                            minHeight: 2,
+                            backgroundColor: Colors.white12,
+                            valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
+                          );
+                        },
+                      ),
                     ),
                 ],
               ),
@@ -703,6 +727,8 @@ class _NetflixLayoutState extends State<NetflixLayout> {
         return NetflixHomeScreen(
           key: _homeKey,
           apiService: widget.apiService,
+          isActive: isActive,
+          isSidebarFocused: _isSidebarFocused,
           onNavigateTab: _selectTab,
         );
       case _AppTab.xoilac:
@@ -725,6 +751,7 @@ class _NetflixLayoutState extends State<NetflixLayout> {
           key: _animeKey,
           apiService: widget.apiService,
           isActive: isActive,
+          isSidebarFocused: _isSidebarFocused,
           onNavigateTab: _selectTab,
         );
       case _AppTab.iptv:

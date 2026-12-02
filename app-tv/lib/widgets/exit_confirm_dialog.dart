@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../services/audio_player_handler.dart';
+import '../services/favorites_service.dart';
+import '../services/player_settings_service.dart';
+import '../services/watch_history_service.dart';
 import 'tv_focusable_card.dart';
 
 class ExitConfirmDialog extends StatelessWidget {
@@ -72,8 +76,18 @@ class ExitConfirmDialog extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             TvFocusableCard(
-              onTap: () {
-                Navigator.of(context).pop(true);
+              onTap: () async {
+                if (Navigator.of(context).canPop()) {
+                  Navigator.of(context).pop(true);
+                }
+                try {
+                  await Future.wait([
+                    VolPiAudioHandler.instance.stopAndClear(),
+                    WatchHistoryService.instance.flush(),
+                    FavoritesService.instance.flush(),
+                    PlayerSettingsService.instance.flush(),
+                  ]).timeout(const Duration(milliseconds: 600));
+                } catch (_) {}
                 SystemNavigator.pop();
               },
               borderRadius: BorderRadius.circular(8),

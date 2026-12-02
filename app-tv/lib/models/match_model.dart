@@ -79,15 +79,83 @@ class MatchModel {
     this.isFinishedFlag = false,
   });
 
-  factory MatchModel.fromJson(Map<String, dynamic> json) {
-    final String rawTitle = json['name'] ?? json['title'] ?? '';
-    final String desc = json['description'] ?? '';
-    final String id = json['id'] ?? '';
-    final String slug = (json['slug'] != null && json['slug'].toString().isNotEmpty)
-        ? json['slug']
-        : id.replaceFirst(_prefixRe, '');
+  static final RegExp _ftWordRe = RegExp(r'(^|[\s\[\(\-\|])ft([\s\]\)\-\|:]|$)', caseSensitive: false);
 
-    String detectedSource = json['source'] ?? '';
+  static const List<Map<String, Object>> _favoriteClubs = [
+    {'keys': ['manchester city', 'man city', 'mancity'], 'label': 'MAN CITY'},
+    {'keys': ['liverpool'], 'label': 'LIVERPOOL'},
+    {'keys': ['arsenal'], 'label': 'ARSENAL'},
+    {'keys': ['chelsea'], 'label': 'CHELSEA'},
+    {'keys': ['tottenham', 'spurs'], 'label': 'TOTTENHAM'},
+    {'keys': ['aston villa'], 'label': 'ASTON VILLA'},
+    {'keys': ['newcastle'], 'label': 'NEWCASTLE'},
+    {'keys': ['brighton'], 'label': 'BRIGHTON'},
+    {'keys': ['brentford'], 'label': 'BRENTFORD'},
+    {'keys': ['real madrid'], 'label': 'REAL MADRID'},
+    {'keys': ['barcelona', 'barca'], 'label': 'BARCELONA'},
+    {'keys': ['atletico madrid', 'atletico'], 'label': 'ATLETICO'},
+    {'keys': ['bayern munich', 'bayern'], 'label': 'BAYERN MUNICH'},
+    {'keys': ['dortmund', 'bvb'], 'label': 'DORTMUND'},
+    {'keys': ['leverkusen', 'bayer leverkusen'], 'label': 'LEVERKUSEN'},
+    {'keys': ['paris saint-germain', 'psg', 'paris sg'], 'label': 'PSG'},
+    {'keys': ['juventus', 'juve'], 'label': 'JUVENTUS'},
+    {'keys': ['inter miami'], 'label': 'INTER MIAMI'},
+    {'keys': ['inter milan', 'internazionale', 'fc inter'], 'label': 'INTER MILAN'},
+    {'keys': ['ac milan', 'milan'], 'label': 'AC MILAN'},
+    {'keys': ['as roma', ' roma '], 'label': 'ROMA'},
+    {'keys': ['napoli'], 'label': 'NAPOLI'},
+    {'keys': ['al nassr', 'al-nassr'], 'label': 'AL NASSR'},
+    {'keys': ['al hilal', 'al-hilal'], 'label': 'AL HILAL'},
+    {'keys': ['al ittihad', 'al-ittihad'], 'label': 'AL ITTIHAD'},
+  ];
+
+  static const List<Map<String, Object>> _favoriteNationalTeams = [
+    {'keys': ['đt anh', 'tuyển anh', 'england'], 'label': 'ĐT ANH'},
+    {'keys': ['đt pháp', 'tuyển pháp', 'france'], 'label': 'ĐT PHÁP'},
+    {'keys': ['đt đức', 'tuyển đức', 'germany'], 'label': 'ĐT ĐỨC'},
+    {'keys': ['đt ý', 'tuyển ý', 'italy'], 'label': 'ĐT Ý'},
+    {'keys': ['đt tây ban nha', 'tuyển tây ban nha', 'spain'], 'label': 'ĐT TÂY BAN NHA'},
+    {'keys': ['đt bồ đào nha', 'tuyển bồ đào nha', 'portugal'], 'label': 'ĐT BỒ ĐÀO NHA'},
+    {'keys': ['đt hà lan', 'tuyển hà lan', 'netherlands'], 'label': 'ĐT HÀ LAN'},
+    {'keys': ['đt bỉ', 'tuyển bỉ', 'belgium'], 'label': 'ĐT BỈ'},
+    {'keys': ['đt argentina', 'tuyển argentina', 'argentina'], 'label': 'ĐT ARGENTINA'},
+    {'keys': ['đt brazil', 'tuyển brazil', 'brazil'], 'label': 'ĐT BRAZIL'},
+    {'keys': ['đt nhật bản', 'tuyển nhật bản', 'japan'], 'label': 'ĐT NHẬT BẢN'},
+    {'keys': ['đt hàn quốc', 'tuyển hàn quốc', 'korea'], 'label': 'ĐT HÀN QUỐC'},
+    {'keys': ['đt ai cập', 'tuyển ai cập', 'ai cập', 'egypt'], 'label': 'ĐT AI CẬP'},
+    {'keys': ['đt ma rốc', 'tuyển ma rốc', 'ma rốc', 'morocco'], 'label': 'ĐT MA RỐC'},
+    {'keys': ['đt nam phi', 'nam phi', 'south africa'], 'label': 'ĐT NAM PHI'},
+    {'keys': ['đt senegal', 'senegal'], 'label': 'ĐT SENEGAL'},
+    {'keys': ['đt nigeria', 'nigeria'], 'label': 'ĐT NIGERIA'},
+    {'keys': ['đt mali', 'mali'], 'label': 'ĐT MALI'},
+  ];
+
+  static const List<String> _majorLeagueKeywords = [
+    'premier league', 'ngoại hạng anh', 'epl', 'fa cup', 'cúp fa', 'carabao', 'efl cup',
+    'champions league', 'cúp c1', 'uefa champions', 'ucl',
+    'europa league', 'cúp c2', 'uefa europa', 'uel',
+    'conference league', 'cúp c3', 'uefa conference', 'uecl',
+    'siêu cúp châu âu', 'super cup',
+    'la liga', 'vđqg tây ban nha', 'copa del rey', 'cúp nhà vua', 'supercopa',
+    'serie a', 'vđqg ý', 'coppa italia', 'cúp ý', 'supercoppa italiana',
+    'bundesliga', 'vđqg đức', 'dfb-pokal', 'cúp qg đức', 'dfl-supercup',
+    'ligue 1', 'vđqg pháp', 'coupe de france', 'cúp qg pháp',
+    'world cup', 'vòng loại world cup', 'uefa euro', 'vòng loại euro', 'euro 2024', 'euro 2028', 'cúp euro',
+    'nations league', 'copa america', 'asian cup', 'afc champions league', 'cúp c1 châu á', 'cúp c2 châu á',
+    'shopee cup', 'aff cup', 'asean cup', 'sea games', 'olympic',
+    'afcon', 'cúp châu phi', 'african cup', 'can 20', 'can 202',
+    'concacaf', 'gold cup', 'giao hữu quốc tế', 'international friendly',
+    'saudi pro league', 'saudi league', 'mls', 'major league soccer', 'nhà nghề mỹ',
+  ];
+
+  factory MatchModel.fromJson(Map<String, dynamic> json) {
+    final String rawTitle = (json['name'] ?? json['title'] ?? '').toString();
+    final String desc = (json['description'] ?? '').toString();
+    final String id = (json['id'] ?? '').toString();
+    final String slugRaw = json['slug']?.toString() ?? '';
+    final String slug = slugRaw.isNotEmpty ? slugRaw : id.replaceFirst(_prefixRe, '');
+
+    String detectedSource = (json['source'] ?? '').toString();
     if (detectedSource.isEmpty) {
       if (id.startsWith('gavang:')) {
         detectedSource = 'gavang';
@@ -100,10 +168,10 @@ class MatchModel {
       }
     }
 
-    String league = json['league'] ?? 'Bóng đá';
-    String time = json['time'] ?? 'Đang diễn ra';
-    String home = json['homeTeam'] ?? '';
-    String away = json['awayTeam'] ?? '';
+    String league = (json['league'] ?? 'Bóng đá').toString();
+    String time = (json['time'] ?? 'Đang diễn ra').toString();
+    String home = (json['homeTeam'] ?? '').toString();
+    String away = (json['awayTeam'] ?? '').toString();
 
     if (home.isEmpty || away.isEmpty) {
       if (desc.isNotEmpty) {
@@ -120,8 +188,8 @@ class MatchModel {
         }
       }
     }
-    final String homeLogo = json['homeLogo'] ?? '';
-    final String awayLogo = json['awayLogo'] ?? '';
+    final String homeLogo = (json['homeLogo'] ?? '').toString();
+    final String awayLogo = (json['awayLogo'] ?? '').toString();
     final String logoText = '$homeLogo $awayLogo'.toLowerCase();
     final String leagueLower = league.toLowerCase();
 
@@ -263,57 +331,6 @@ class MatchModel {
         teamsAndTitle.contains('man united') ||
         _muRe.hasMatch(teamsAndTitle);
 
-    // Check User Favorite Clubs (e.g. Man City, Liverpool, Arsenal, Real Madrid, Barca...)
-    final List<Map<String, dynamic>> favoriteClubs = [
-      {'keys': ['manchester city', 'man city', 'mancity'], 'label': 'MAN CITY'},
-      {'keys': ['liverpool'], 'label': 'LIVERPOOL'},
-      {'keys': ['arsenal'], 'label': 'ARSENAL'},
-      {'keys': ['chelsea'], 'label': 'CHELSEA'},
-      {'keys': ['tottenham', 'spurs'], 'label': 'TOTTENHAM'},
-      {'keys': ['aston villa'], 'label': 'ASTON VILLA'},
-      {'keys': ['newcastle'], 'label': 'NEWCASTLE'},
-      {'keys': ['brighton'], 'label': 'BRIGHTON'},
-      {'keys': ['brentford'], 'label': 'BRENTFORD'},
-      {'keys': ['real madrid'], 'label': 'REAL MADRID'},
-      {'keys': ['barcelona', 'barca'], 'label': 'BARCELONA'},
-      {'keys': ['atletico madrid', 'atletico'], 'label': 'ATLETICO'},
-      {'keys': ['bayern munich', 'bayern'], 'label': 'BAYERN MUNICH'},
-      {'keys': ['dortmund', 'bvb'], 'label': 'DORTMUND'},
-      {'keys': ['leverkusen', 'bayer leverkusen'], 'label': 'LEVERKUSEN'},
-      {'keys': ['paris saint-germain', 'psg', 'paris sg'], 'label': 'PSG'},
-      {'keys': ['juventus', 'juve'], 'label': 'JUVENTUS'},
-      {'keys': ['inter milan', 'inter'], 'label': 'INTER MILAN'},
-      {'keys': ['ac milan', 'milan'], 'label': 'AC MILAN'},
-      {'keys': ['as roma', 'roma'], 'label': 'ROMA'},
-      {'keys': ['napoli'], 'label': 'NAPOLI'},
-      {'keys': ['al nassr', 'al-nassr'], 'label': 'AL NASSR'},
-      {'keys': ['al hilal', 'al-hilal'], 'label': 'AL HILAL'},
-      {'keys': ['al ittihad', 'al-ittihad'], 'label': 'AL ITTIHAD'},
-      {'keys': ['inter miami'], 'label': 'INTER MIAMI'},
-    ];
-
-    // Check Major National Teams (STRICTLY matched against teamsOnly to prevent domestic league false positives!)
-    final List<Map<String, dynamic>> favoriteNationalTeams = [
-      {'keys': ['đt anh', 'tuyển anh', 'england'], 'label': 'ĐT ANH'},
-      {'keys': ['đt pháp', 'tuyển pháp', 'france'], 'label': 'ĐT PHÁP'},
-      {'keys': ['đt đức', 'tuyển đức', 'germany'], 'label': 'ĐT ĐỨC'},
-      {'keys': ['đt ý', 'tuyển ý', 'italy'], 'label': 'ĐT Ý'},
-      {'keys': ['đt tây ban nha', 'tuyển tây ban nha', 'spain'], 'label': 'ĐT TÂY BAN NHA'},
-      {'keys': ['đt bồ đào nha', 'tuyển bồ đào nha', 'portugal'], 'label': 'ĐT BỒ ĐÀO NHA'},
-      {'keys': ['đt hà lan', 'tuyển hà lan', 'netherlands'], 'label': 'ĐT HÀ LAN'},
-      {'keys': ['đt bỉ', 'tuyển bỉ', 'belgium'], 'label': 'ĐT BỈ'},
-      {'keys': ['đt argentina', 'tuyển argentina', 'argentina'], 'label': 'ĐT ARGENTINA'},
-      {'keys': ['đt brazil', 'tuyển brazil', 'brazil'], 'label': 'ĐT BRAZIL'},
-      {'keys': ['đt nhật bản', 'tuyển nhật bản', 'japan'], 'label': 'ĐT NHẬT BẢN'},
-      {'keys': ['đt hàn quốc', 'tuyển hàn quốc', 'korea'], 'label': 'ĐT HÀN QUỐC'},
-      {'keys': ['đt ai cập', 'tuyển ai cập', 'ai cập', 'egypt'], 'label': 'ĐT AI CẬP'},
-      {'keys': ['đt ma rốc', 'tuyển ma rốc', 'ma rốc', 'morocco'], 'label': 'ĐT MA RỐC'},
-      {'keys': ['đt nam phi', 'nam phi', 'south africa'], 'label': 'ĐT NAM PHI'},
-      {'keys': ['đt senegal', 'senegal'], 'label': 'ĐT SENEGAL'},
-      {'keys': ['đt nigeria', 'nigeria'], 'label': 'ĐT NIGERIA'},
-      {'keys': ['đt mali', 'mali'], 'label': 'ĐT MALI'},
-    ];
-
     bool matchFavorite = isVn || isMu;
     String badgeText = '';
 
@@ -322,13 +339,13 @@ class MatchModel {
     } else if (isMu) {
       badgeText = 'MANCHESTER UNITED';
     } else {
-      // 1. Check Clubs against teamsAndTitle
-      for (final item in favoriteClubs) {
-        final List<String> keys = List<String>.from(item['keys']);
+      // 1. Check Clubs against teamsAndTitle (using static const lookup tables -> zero per-match heap churn)
+      for (final item in _favoriteClubs) {
+        final List<String> keys = item['keys'] as List<String>;
         for (final k in keys) {
           if (teamsAndTitle.contains(k)) {
             matchFavorite = true;
-            badgeText = item['label'];
+            badgeText = item['label'] as String;
             break;
           }
         }
@@ -343,12 +360,13 @@ class MatchModel {
 
       // 2. Check National Teams STRICTLY against teamsOnly (home & away team names)
       if (!matchFavorite) {
-        for (final item in favoriteNationalTeams) {
-          final List<String> keys = List<String>.from(item['keys']);
+        final rawLower = rawTitle.toLowerCase();
+        for (final item in _favoriteNationalTeams) {
+          final List<String> keys = item['keys'] as List<String>;
           for (final k in keys) {
-            if (teamsOnly.contains(k) || rawTitle.toLowerCase().contains(k)) {
+            if (teamsOnly.contains(k) || rawLower.contains(k)) {
               matchFavorite = true;
-              badgeText = item['label'];
+              badgeText = item['label'] as String;
               break;
             }
           }
@@ -363,28 +381,9 @@ class MatchModel {
       badgeText = '';
     }
 
-    // Check Major / Famous Worldwide Leagues
-    final List<String> majorLeagueKeywords = [
-      'premier league', 'ngoại hạng anh', 'epl', 'fa cup', 'cúp fa', 'carabao', 'efl cup',
-      'champions league', 'cúp c1', 'uefa champions', 'ucl',
-      'europa league', 'cúp c2', 'uefa europa', 'uel',
-      'conference league', 'cúp c3', 'uefa conference', 'uecl',
-      'siêu cúp châu âu', 'super cup',
-      'la liga', 'vđqg tây ban nha', 'copa del rey', 'cúp nhà vua', 'supercopa',
-      'serie a', 'vđqg ý', 'coppa italia', 'cúp ý', 'supercoppa italiana',
-      'bundesliga', 'vđqg đức', 'dfb-pokal', 'cúp qg đức', 'dfl-supercup',
-      'ligue 1', 'vđqg pháp', 'coupe de france', 'cúp qg pháp',
-      'world cup', 'vòng loại world cup', 'uefa euro', 'vòng loại euro', 'euro 2024', 'euro 2028', 'cúp euro',
-      'nations league', 'copa america', 'asian cup', 'afc champions league', 'cúp c1 châu á', 'cúp c2 châu á',
-      'shopee cup', 'aff cup', 'asean cup', 'sea games', 'olympic',
-      'afcon', 'cúp châu phi', 'african cup', 'can 20', 'can 202',
-      'concacaf', 'gold cup', 'giao hữu quốc tế', 'international friendly',
-      'saudi pro league', 'saudi league', 'mls', 'major league soccer', 'nhà nghề mỹ'
-    ];
-
     bool isMajorLeague = false;
     if (!isLowerOrWomenLeague && !esportsDetected) {
-      for (final lk in majorLeagueKeywords) {
+      for (final lk in _majorLeagueKeywords) {
         if (allText.contains(lk)) {
           isMajorLeague = true;
           break;
@@ -454,15 +453,16 @@ class MatchModel {
         ? json['matchTimestamp']
         : (int.tryParse(json['matchTimestamp']?.toString() ?? '') ?? 0);
 
-    final String score = json['score'] ?? (json['scores'] != null && json['scores'] is Map ? '${json['scores']['home'] ?? 0} - ${json['scores']['away'] ?? 0}' : '');
+    final String score = json['score'] != null
+        ? json['score'].toString()
+        : (json['scores'] is Map ? '${json['scores']['home'] ?? 0} - ${json['scores']['away'] ?? 0}' : '');
     final bool isScheduleOnly = json['isScheduleOnly'] == true;
     final String roundLabel = json['roundLabel']?.toString() ?? '';
     final String lowerTimeAndScore = '$time $score'.toLowerCase();
     final bool isFinishedFlag = json['isFinished'] == true ||
         lowerTimeAndScore.contains('hết giờ') ||
         lowerTimeAndScore.contains('kết thúc') ||
-        lowerTimeAndScore.contains('ft ') ||
-        lowerTimeAndScore.endsWith('ft');
+        _ftWordRe.hasMatch(lowerTimeAndScore);
 
     return MatchModel(
       id: id,
@@ -474,7 +474,7 @@ class MatchModel {
       awayTeam: away,
       homeLogo: homeLogo,
       awayLogo: awayLogo,
-      poster: json['poster'] ?? json['background'] ?? '',
+      poster: (json['poster'] ?? json['background'] ?? '').toString(),
       description: desc,
       isVietnam: (isVn || json['isVietnam'] == true) && !esportsDetected,
       isMuFavorite: (isMu || json['isMuFavorite'] == true) && !esportsDetected && !isLowerOrWomenLeague,
@@ -534,23 +534,38 @@ class MatchModel {
     // 2. Try parsing time string with date (Vietnam GMT+7): e.g. "22:55 - 04.10" or "22:55 04/10"
     final m = _dateTimeRe.firstMatch(time);
     if (m != null) {
-      final hour = int.parse(m.group(1)!);
-      final min = int.parse(m.group(2)!);
-      final day = int.parse(m.group(3)!);
-      final month = int.parse(m.group(4)!);
-      int year = vnNow.year;
-      if (vnNow.month == 12 && month == 1) year++;
-      _cachedStartTime = DateTime.utc(year, month, day, hour, min).subtract(const Duration(hours: 7));
-      return _cachedStartTime;
+      final hour = int.tryParse(m.group(1)!) ?? -1;
+      final min = int.tryParse(m.group(2)!) ?? -1;
+      final day = int.tryParse(m.group(3)!) ?? -1;
+      final month = int.tryParse(m.group(4)!) ?? -1;
+      if (hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+        int year = vnNow.year;
+        if (vnNow.month == 12 && month == 1) {
+          year++;
+        } else if (vnNow.month == 1 && month == 12) {
+          year--;
+        }
+        _cachedStartTime = DateTime.utc(year, month, day, hour, min).subtract(const Duration(hours: 7));
+        return _cachedStartTime;
+      }
     }
 
     // 3. Try parsing time string with only hour:minute (Vietnam GMT+7): e.g. "22:55"
     final mTime = _timeOnlyRe.firstMatch(time);
     if (mTime != null) {
-      final hour = int.parse(mTime.group(1)!);
-      final min = int.parse(mTime.group(2)!);
-      _cachedStartTime = DateTime.utc(vnNow.year, vnNow.month, vnNow.day, hour, min).subtract(const Duration(hours: 7));
-      return _cachedStartTime;
+      final hour = int.tryParse(mTime.group(1)!) ?? -1;
+      final min = int.tryParse(mTime.group(2)!) ?? -1;
+      if (hour >= 0 && hour <= 23 && min >= 0 && min <= 59) {
+        var utcStart = DateTime.utc(vnNow.year, vnNow.month, vnNow.day, hour, min).subtract(const Duration(hours: 7));
+        final diffMin = utcStart.difference(DateTime.now().toUtc()).inMinutes;
+        if (diffMin < -240) {
+          utcStart = utcStart.add(const Duration(days: 1));
+        } else if (diffMin > 1080) {
+          utcStart = utcStart.subtract(const Duration(days: 1));
+        }
+        _cachedStartTime = utcStart;
+        return _cachedStartTime;
+      }
     }
 
     return null;
@@ -582,13 +597,13 @@ class MatchModel {
     return elapsed >= -5 && elapsed <= (isLive ? 145 : 118);
   }
 
-  /// Returns true if the match has finished (> 120m from kickoff, or > 150m if marked live, or explicitly marked finished).
+  /// Returns true if the match has finished (> 118m from kickoff, or > 145m if marked live, or explicitly marked finished).
   bool get isFinishedMatch {
     if (isFinishedFlag) return true;
     if (isScheduleOnly) return false;
     final elapsed = elapsedMinutes;
     if (elapsed == null) return false;
-    return elapsed > (isLive ? 150 : 120);
+    return elapsed > (isLive ? 145 : 118);
   }
 
   /// Returns true if the match finished within the last 10 hours (kickoff <= 12 hours ago = 120m match + 600m window).
@@ -689,6 +704,10 @@ class MatchModel {
   /// Returns true if this match belongs to Premier League (Ngoại Hạng Anh) or UEFA Champions League (Cúp C1)
   bool get isPremierLeagueOrC1 {
     if (_cachedPlOrC1 != null) return _cachedPlOrC1!;
+    if (isEsports) {
+      _cachedPlOrC1 = false;
+      return false;
+    }
     final l = league.toLowerCase();
     final bool isOtherConfederation = l.contains('caf') ||
         l.contains('africa') ||
@@ -698,6 +717,9 @@ class MatchModel {
         l.contains('afc') ||
         l.contains('châu á') ||
         l.contains('ofc') ||
+        l.contains('u19') ||
+        l.contains('u21') ||
+        l.contains('youth') ||
         (l.contains('women') && !isVietnam) ||
         (l.contains('nữ') && !isVietnam);
 
@@ -808,19 +830,25 @@ class StreamChannel {
 
   factory StreamChannel.fromJson(Map<String, dynamic> json) {
     final Map<String, String> hdrs = {};
-    if (json['behaviorHints'] != null &&
-        json['behaviorHints']['proxyHeaders'] != null &&
-        json['behaviorHints']['proxyHeaders']['request'] != null) {
-      final reqHeaders = json['behaviorHints']['proxyHeaders']['request'] as Map<String, dynamic>;
-      reqHeaders.forEach((k, v) {
-        hdrs[k] = v.toString();
-      });
+    final behaviorHints = json['behaviorHints'];
+    if (behaviorHints is Map) {
+      final proxyHeaders = behaviorHints['proxyHeaders'];
+      if (proxyHeaders is Map) {
+        final reqHeaders = proxyHeaders['request'];
+        if (reqHeaders is Map) {
+          reqHeaders.forEach((k, v) {
+            if (k != null && v != null) {
+              hdrs[k.toString()] = v.toString();
+            }
+          });
+        }
+      }
     }
 
     return StreamChannel(
-      name: json['name'] ?? 'Xôi Lạc TV',
-      title: json['title'] ?? 'Kênh phát sóng (Full HD)',
-      url: json['url'] ?? '',
+      name: (json['name'] ?? 'Xôi Lạc TV').toString(),
+      title: (json['title'] ?? 'Kênh phát sóng (Full HD)').toString(),
+      url: (json['url'] ?? '').toString(),
       headers: hdrs,
     );
   }

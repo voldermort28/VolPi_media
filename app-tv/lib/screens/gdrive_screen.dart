@@ -41,12 +41,22 @@ class GDriveScreenState extends State<GDriveScreen> {
 
   final FocusNode _sourceButtonFocusNode = FocusNode(debugLabel: 'GDriveSourceButton');
   final FocusNode _firstCardFocusNode = FocusNode(debugLabel: 'GDriveFirstCard');
+  final FocusNode _searchCardFocusNode = FocusNode(debugLabel: 'GDriveSearchCard');
+  final FocusNode _searchTextFieldFocusNode = FocusNode(debugLabel: 'GDriveSearchInput');
+  bool _isSearchActive = false;
 
   FocusNode get firstCardFocusNode => _firstCardFocusNode;
 
   @override
   void initState() {
     super.initState();
+    _searchTextFieldFocusNode.addListener(() {
+      if (mounted && !_searchTextFieldFocusNode.hasFocus && _isSearchActive) {
+        setState(() {
+          _isSearchActive = false;
+        });
+      }
+    });
     _loadSources();
   }
 
@@ -54,6 +64,8 @@ class GDriveScreenState extends State<GDriveScreen> {
   void dispose() {
     _sourceButtonFocusNode.dispose();
     _firstCardFocusNode.dispose();
+    _searchCardFocusNode.dispose();
+    _searchTextFieldFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -70,7 +82,10 @@ class GDriveScreenState extends State<GDriveScreen> {
     });
 
     try {
-      final sources = await widget.apiService.getGDriveSources(forceRefresh: forceRefresh);
+      final sources = await widget.apiService.getGDriveSources(
+        isPrivate: widget.isPrivate,
+        forceRefresh: forceRefresh,
+      );
       if (!mounted) return;
 
       setState(() {
@@ -118,8 +133,9 @@ class GDriveScreenState extends State<GDriveScreen> {
     if (!mounted) return;
     final int reqId = ++_folderRequestId;
 
-    // 1. Check local cache (memory / disk) for 0ms instant display
-    final cached = GDriveCacheManager().get(folderId) ?? await GDriveCacheManager().loadFromDisk(folderId);
+    // 1. Check local cache (memory / disk) for 0ms instant display (private folder is memory-only)
+    final cached = GDriveCacheManager().get(folderId) ??
+        await GDriveCacheManager().loadFromDisk(folderId, isPrivate: widget.isPrivate);
     if (!mounted || reqId != _folderRequestId) return;
 
     if (cached != null && !forceRefresh) {
@@ -142,7 +158,7 @@ class GDriveScreenState extends State<GDriveScreen> {
       if (!mounted || reqId != _folderRequestId) return;
 
       if (result != null) {
-        await GDriveCacheManager().set(folderId, result);
+        await GDriveCacheManager().set(folderId, result, isPrivate: widget.isPrivate);
         if (!mounted || reqId != _folderRequestId) return;
         setState(() {
           _folders = result.folders;
@@ -250,20 +266,23 @@ class GDriveScreenState extends State<GDriveScreen> {
             ),
           ],
         ),
-        content: SizedBox(
-          width: 440,
-          child: _sources.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
-                  child: Text(
-                    'Chưa có nguồn nào được cấu hình.\nVui lòng vào website quản trị để thêm nguồn.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                )
-              : ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: _sources.length,
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(dialogCtx).height * 0.65,
+          ),
+          child: SizedBox(
+            width: 440,
+            child: _sources.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Text(
+                      'Chưa có nguồn nào được cấu hình.\nVui lòng vào website quản trị để thêm nguồn.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: _sources.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 8),
                   itemBuilder: (ctx, index) {
                     final source = _sources[index];
@@ -329,6 +348,7 @@ class GDriveScreenState extends State<GDriveScreen> {
                     );
                   },
                 ),
+          ),
         ),
       ),
     );
@@ -338,19 +358,17 @@ class GDriveScreenState extends State<GDriveScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0F0F0F),
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildTopBar(),
-            _buildBreadcrumbBar(),
-            Expanded(
-              child: _buildBody(),
-            ),
-          ],
-        ),
+    return ColoredBox(
+      color: const Color(0xFF0F0F0F),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildTopBar(),
+          _buildBreadcrumbBar(),
+          Expanded(
+            child: _buildBody(),
+          ),
+        ],
       ),
     );
   }
@@ -399,66 +417,122 @@ class GDriveScreenState extends State<GDriveScreen> {
 
           const SizedBox(width: 12),
 
-          // Search Field
+          // Search Field (TV-safe browse vs input mode so D-pad doesn't get trapped by soft keyboard)
           Expanded(
-            child: Container(
-              height: 38,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1C1C1C),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFF2E2E2E)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.search_rounded, color: Colors.white54, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                      decoration: const InputDecoration(
-                        hintText: 'Tìm kiếm tập tin trong thư mục này...',
-                        hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
-                        border: InputBorder.none,
-                        isDense: true,
-                        contentPadding: EdgeInsets.zero,
+            child: _isSearchActive
+                ? Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1C1C1C),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFF38BDF8), width: 1.5),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.search_rounded, color: Color(0xFF38BDF8), size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _searchController,
+                            focusNode: _searchTextFieldFocusNode,
+                            autofocus: true,
+                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                            decoration: const InputDecoration(
+                              hintText: 'Tìm kiếm tập tin trong thư mục này...',
+                              hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
+                              border: InputBorder.none,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                            onChanged: (val) {
+                              setState(() {
+                                _searchQuery = val.trim().toLowerCase();
+                              });
+                            },
+                            onSubmitted: (_) {
+                              setState(() => _isSearchActive = false);
+                              _searchCardFocusNode.requestFocus();
+                            },
+                          ),
+                        ),
+                        if (_searchQuery.isNotEmpty)
+                          GestureDetector(
+                            onTap: () {
+                              setState(() {
+                                _searchQuery = '';
+                                _searchController.clear();
+                              });
+                            },
+                            child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
+                          ),
+                      ],
+                    ),
+                  )
+                : TvFocusableCard(
+                    focusNode: _searchCardFocusNode,
+                    onTap: () {
+                      setState(() => _isSearchActive = true);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _searchTextFieldFocusNode.requestFocus();
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      height: 38,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1C1C1C),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFF2E2E2E)),
                       ),
-                      onChanged: (val) {
-                        setState(() {
-                          _searchQuery = val.trim().toLowerCase();
-                        });
-                      },
+                      child: Row(
+                        children: [
+                          const Icon(Icons.search_rounded, color: Colors.white54, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _searchQuery.isEmpty ? 'Tìm kiếm tập tin trong thư mục này...' : _searchController.text,
+                              style: TextStyle(
+                                color: _searchQuery.isEmpty ? Colors.white38 : Colors.white,
+                                fontSize: 12,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (_searchQuery.isNotEmpty)
+                            GestureDetector(
+                              onTap: () {
+                                setState(() {
+                                  _searchQuery = '';
+                                  _searchController.clear();
+                                });
+                              },
+                              child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                  if (_searchQuery.isNotEmpty)
-                    GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          _searchQuery = '';
-                          _searchController.clear();
-                        });
-                      },
-                      child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
-                    ),
-                ],
-              ),
-            ),
           ),
 
           const SizedBox(width: 10),
 
-          // Refresh Button
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded, color: Color(0xFF38BDF8), size: 20),
-            tooltip: 'Làm mới',
-            onPressed: () {
+          // Refresh Button (TV-focusable)
+          TvFocusableCard(
+            onTap: () {
               if (_breadcrumbs.isNotEmpty) {
                 _loadFolder(_breadcrumbs.last['id']!, forceRefresh: true);
               } else {
                 _loadSources(forceRefresh: true);
               }
             },
+            borderRadius: BorderRadius.circular(8),
+            child: const Padding(
+              padding: EdgeInsets.all(8),
+              child: Icon(Icons.refresh_rounded, color: Color(0xFF38BDF8), size: 20),
+            ),
           ),
         ],
       ),
@@ -772,6 +846,8 @@ class GDriveScreenState extends State<GDriveScreen> {
                             imageUrl: video.thumbnailUrl!,
                             memCacheWidth: 320,
                             memCacheHeight: 190,
+                            fadeInDuration: Duration.zero,
+                            fadeOutDuration: Duration.zero,
                             fit: BoxFit.cover,
                             errorWidget: (_, __, ___) => const Center(
                               child: Icon(Icons.play_circle_fill_rounded, color: Color(0xFF38BDF8), size: 38),

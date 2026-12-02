@@ -446,8 +446,22 @@ function normalizeGroupName(group, name) {
   return group && group !== 'Khác' ? group : 'Kênh Chung';
 }
 
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+let inFlightChannelFetch = null;
+
+function toVnParts(epochMs) {
+  const shifted = new Date(epochMs + VN_OFFSET_MS);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+  };
+}
+
 /**
- * Parses match time & live status from channel name
+ * Parses match time & live status from channel name (strictly GMT+7 Vietnam time, OS-timezone independent)
  * Example: "🟢 23:00 30/09 ⚽ Malta U21 vs Germany U21"
  */
 function parseMatchTime(name) {
@@ -458,7 +472,7 @@ function parseMatchTime(name) {
   const lower = name.toLowerCase();
   const isFinished = lower.includes('hết giờ') ||
                      lower.includes('kết thúc') ||
-                     lower.includes('ft') ||
+                     /\bft\b/i.test(lower) ||
                      lower.includes('finished');
 
   const isLive = !isFinished && (
@@ -475,44 +489,53 @@ function parseMatchTime(name) {
     lower.includes('11m')
   );
 
+  const pad = (n) => String(n).padStart(2, '0');
+  const nowMs = Date.now();
+  const vnNow = toVnParts(nowMs);
+
   // Match: HH:mm DD/MM (or DD-MM, DD.MM)
   const m = name.match(/(\d{1,2}):(\d{2})\s+(\d{1,2})[\/\.-](\d{1,2})/);
   if (!m) {
     const mTime = name.match(/(\d{1,2}):(\d{2})/);
     if (mTime) {
-      const now = new Date();
       const hour = parseInt(mTime[1], 10);
       const min = parseInt(mTime[2], 10);
-      const day = now.getDate();
-      const month = now.getMonth() + 1;
-      const year = now.getFullYear();
-
-      const pad = (n) => String(n).padStart(2, '0');
-      const isoStr = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(min)}:00+07:00`;
-      const matchTimestamp = new Date(isoStr).getTime();
-
-      return {
-        isLive,
-        isFinished,
-        matchTime: `${pad(hour)}:${pad(min)}`,
-        matchTimestamp,
-      };
+      if (hour >= 0 && hour <= 23 && min >= 0 && min <= 59) {
+        const isoStr = `${vnNow.year}-${pad(vnNow.month)}-${pad(vnNow.day)}T${pad(hour)}:${pad(min)}:00+07:00`;
+        let matchTimestamp = new Date(isoStr).getTime();
+        // Midnight rollover handling: e.g. at 01:00 VN, a 23:30 match started yesterday; at 23:30 VN, a 01:00 match starts tomorrow
+        const diffHours = (matchTimestamp - nowMs) / (3600 * 1000);
+        if (diffHours > 12) {
+          matchTimestamp -= 24 * 3600 * 1000;
+        } else if (diffHours < -12) {
+          matchTimestamp += 24 * 3600 * 1000;
+        }
+        return {
+          isLive,
+          isFinished,
+          matchTime: `${pad(hour)}:${pad(min)}`,
+          matchTimestamp: Number.isNaN(matchTimestamp) ? 0 : matchTimestamp,
+        };
+      }
     }
-    return { isLive, isFinished, matchTime: '', matchTimestamp: isLive ? Date.now() : 0 };
+    return { isLive, isFinished, matchTime: '', matchTimestamp: isLive ? nowMs : 0 };
   }
 
   const hour = parseInt(m[1], 10);
   const min = parseInt(m[2], 10);
   const day = parseInt(m[3], 10);
   const month = parseInt(m[4], 10);
-
-  const now = new Date();
-  let year = now.getFullYear();
-  if (now.getMonth() === 11 && month === 1) {
-    year += 1;
+  if (hour > 23 || min > 59 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return { isLive, isFinished, matchTime: '', matchTimestamp: isLive ? nowMs : 0 };
   }
 
-  const pad = (n) => String(n).padStart(2, '0');
+  let year = vnNow.year;
+  if (vnNow.month === 12 && month === 1) {
+    year += 1;
+  } else if (vnNow.month === 1 && month === 12) {
+    year -= 1;
+  }
+
   const isoStr = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(min)}:00+07:00`;
   const matchTimestamp = new Date(isoStr).getTime();
   const matchTime = `${pad(hour)}:${pad(min)} ${pad(day)}/${pad(month)}`;
@@ -521,7 +544,7 @@ function parseMatchTime(name) {
     isLive,
     isFinished,
     matchTime,
-    matchTimestamp,
+    matchTimestamp: Number.isNaN(matchTimestamp) ? 0 : matchTimestamp,
   };
 }
 
@@ -749,20 +772,14 @@ function compareChannels(a, b) {
   if (wA !== wB) return wA - wB;
 
   // 3. For sports matches (FOOTBALL / OTHER_SPORTS):
-  // Ưu tiên các trận ĐANG DIỄN RA (trong 90') lên TRÊN CÙNG
-  // Đẩy các trận ĐÃ KẾT THÚC (> 100-115' / đã đá xong) xuống DƯỚI CÙNG
+  // Đẩy các trận ĐÃ KẾT THÚC (> 118m tiêu chuẩn / > 145m có cờ live - đã tính 15m nghỉ giữa giờ & bù giờ) xuống DƯỚI CÙNG
   const aIsSport = a.category === 'FOOTBALL' || a.category === 'OTHER_SPORTS';
   const bIsSport = b.category === 'FOOTBALL' || b.category === 'OTHER_SPORTS';
   if (aIsSport && bIsSport) {
-    const isOngoing = (c) => {
-      if (!c.matchTimestamp) return !!c.isLive;
-      const elapsed = (Date.now() - c.matchTimestamp) / (60 * 1000);
-      return elapsed >= -5 && elapsed <= (c.isLive ? 110 : 95);
-    };
     const isFinished = (c) => {
       if (!c.matchTimestamp) return false;
       const elapsed = (Date.now() - c.matchTimestamp) / (60 * 1000);
-      return elapsed > (c.isLive ? 115 : 100);
+      return elapsed > (c.isLive ? 145 : 118);
     };
 
     const aFin = isFinished(a);
@@ -778,12 +795,12 @@ function compareChannels(a, b) {
     if (pA !== pB) return pA - pB;
   }
 
-  // 5. Within same priority level: Ongoing matches (isOngoing, trong 90') first
+  // 5. Within same priority level: Ongoing matches (đã tính 15p nghỉ giữa giờ + bù giờ) first
   if (aIsSport && bIsSport) {
     const isOngoing = (c) => {
-      if (!c.matchTimestamp) return c.isLive;
+      if (!c.matchTimestamp) return !!c.isLive;
       const elapsed = (Date.now() - c.matchTimestamp) / (60 * 1000);
-      return elapsed >= -5 && elapsed <= (c.isLive ? 110 : 95);
+      return elapsed >= -5 && elapsed <= (c.isLive ? 145 : 118);
     };
     const aOngoing = isOngoing(a);
     const bOngoing = isOngoing(b);
@@ -914,11 +931,22 @@ async function getXoilacHotMatches() {
 async function getChannels({ forceRefresh = false, forAdmin = false, sourceId = '', category = '' } = {}) {
   const config = loadConfig();
   const now = Date.now();
+  // Coalesce concurrent fetches & enforce 60s cooldown for non-admin forceRefresh to protect VPS
+  const allowForce = forceRefresh && (forAdmin || (now - lastFetchTime > 60 * 1000));
 
-  if (forceRefresh || cachedChannels.length === 0 || now - lastFetchTime > CACHE_TTL_MS) {
-    const raw = await fetchRawChannels(config);
-    cachedChannels = raw;
-    lastFetchTime = now;
+  if (allowForce || cachedChannels.length === 0 || now - lastFetchTime > CACHE_TTL_MS) {
+    if (!inFlightChannelFetch) {
+      inFlightChannelFetch = fetchRawChannels(config)
+        .then((raw) => {
+          cachedChannels = raw;
+          lastFetchTime = Date.now();
+          return raw;
+        })
+        .finally(() => {
+          inFlightChannelFetch = null;
+        });
+    }
+    await inFlightChannelFetch;
   }
 
   let hotMatches = [];
@@ -940,13 +968,13 @@ async function getChannels({ forceRefresh = false, forAdmin = false, sourceId = 
     const timeInfo = parseMatchTime(c.name);
     const cleanTitle = extractCleanTitle(c.name);
 
-    // Expired match filter for Sports channels (Football & Other Sports)
+    // Expired match filter for Sports channels (Football & Other Sports) - includes 15m halftime + stoppage
     // 1. Traditional 24/7 channels (FIXED_TV) NEVER expire
     // 2. If explicitly finished ("Hết giờ", "FT", "Kết thúc") -> expired
     // 3. If sports match with matchTimestamp > 0:
-    //    - If elapsed <= 105m (1h45m): standard match window (trong 90') -> KEEP
-    //    - If elapsed 105m - 135m: KEEP ONLY IF isLive == true (weather delay, extra time, penalty shootout)
-    //    - If elapsed > 135m (or non-live > 105m): definitely ended / 2 tiếng trước -> FILTER OUT
+    //    - If elapsed <= 120m: standard 90' + 15' HT + stoppage window -> KEEP
+    //    - If elapsed 120m - 150m: KEEP ONLY IF isLive == true (extra time, penalties, weather delay)
+    //    - If elapsed > 150m (or non-live > 120m): definitely ended -> FILTER OUT
     let isExpired = false;
     if (cat === 'FOOTBALL' || cat === 'OTHER_SPORTS') {
       if (timeInfo.isFinished) {
@@ -954,10 +982,10 @@ async function getChannels({ forceRefresh = false, forAdmin = false, sourceId = 
       } else if (timeInfo.matchTimestamp > 0) {
         const elapsedMin = (now - timeInfo.matchTimestamp) / (60 * 1000);
         if (elapsedMin > 0) {
-          if (elapsedMin > 105 && !timeInfo.isLive) {
+          if (elapsedMin > 120 && !timeInfo.isLive) {
             isExpired = true;
           }
-          if (elapsedMin > 135) {
+          if (elapsedMin > 150) {
             isExpired = true;
           }
         }

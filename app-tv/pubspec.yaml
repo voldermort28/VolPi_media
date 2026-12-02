@@ -1,7 +1,7 @@
 name: volpi_media
 description: "VolPi Media - Ứng dụng xem Trực tiếp bóng đá, Anime Yumei và Phim lẻ cho Android TV, iPhone, iPad và macOS"
 publish_to: 'none'
-version: 2.2.60+126
+version: 2.2.61+127
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -14,8 +14,6 @@ dependencies:
   just_audio: ^0.9.36
   audio_service: ^0.18.12
   cached_network_image: ^3.3.1
-  flutter_spinkit: ^5.2.0
-  intl: ^0.19.0
   path_provider: ^2.1.2
   open_filex: ^4.4.0
   url_launcher: ^6.2.5

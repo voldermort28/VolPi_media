@@ -21,12 +21,14 @@ class NetflixAnimeScreen extends StatefulWidget {
   final ApiService apiService;
   final ValueChanged<int>? onNavigateTab;
   final bool isActive;
+  final bool Function()? isSidebarFocused;
 
   const NetflixAnimeScreen({
     super.key,
     required this.apiService,
     this.onNavigateTab,
     this.isActive = true,
+    this.isSidebarFocused,
   });
 
   @override
@@ -34,7 +36,7 @@ class NetflixAnimeScreen extends StatefulWidget {
 }
 
 class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
-  Future<void> refresh() => _loadAllData();
+  Future<void> refresh() => _loadAllData(forceRefresh: true);
 
   final List<Map<String, String>> _categories = const [
     {
@@ -73,11 +75,14 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
   List<WatchHistoryItem> _continueWatching = [];
   List<AnimeModel> _favorites = [];
   List<AnimeModel> _featuredList = [];
-  int _currentBannerIndex = 0;
+  final ValueNotifier<int> _bannerIndexNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<bool> _bannerInteractingNotifier = ValueNotifier<bool>(false);
   final PageController _bannerPageController = PageController();
   Timer? _bannerTimer;
-  bool _isBannerInteracting = false;
   bool _isLoading = true;
+  bool _hasLoadedOnce = false;
+  bool _dirtyHistoryOrFavs = false;
+  int _loadGen = 0;
   String? _errorMessage;
 
   final ScrollController _scrollController = ScrollController();
@@ -96,6 +101,8 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
   void dispose() {
     _bannerTimer?.cancel();
     _bannerPageController.dispose();
+    _bannerIndexNotifier.dispose();
+    _bannerInteractingNotifier.dispose();
     _scrollController.dispose();
     WatchHistoryService.instance.changeNotifier.removeListener(_onHistoryOrFavoritesChanged);
     FavoritesService.instance.changeNotifier.removeListener(_onHistoryOrFavoritesChanged);
@@ -103,18 +110,31 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
     super.dispose();
   }
 
+  bool get _isVisibleNow => widget.isActive && (ModalRoute.of(context)?.isCurrent ?? true);
+
   void _scrollToTopOnBillboardFocus() {
     if (_scrollController.hasClients && _scrollController.offset > 0) {
       _scrollController.animateTo(
         0.0,
-        duration: const Duration(milliseconds: 250),
+        duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
       );
     }
   }
 
+  void _flushDirtyHistoryOrFavs() {
+    if (!mounted || !_dirtyHistoryOrFavs) return;
+    _dirtyHistoryOrFavs = false;
+    _updateHistoryAndFavorites();
+  }
+
   void _onHistoryOrFavoritesChanged() {
     if (!mounted) return;
+    // Chặn bão rebuild 5s/lần khi đang mở VideoPlayerScreen đè trên màn hình
+    if (!_isVisibleNow) {
+      _dirtyHistoryOrFavs = true;
+      return;
+    }
     _updateHistoryAndFavorites();
   }
 
@@ -139,16 +159,18 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
     return 1;
   }
 
-  void _updateHistoryAndFavorites() {
+  List<WatchHistoryItem> _readContinueWatching() {
     final allHistory = WatchHistoryService.instance.getContinueWatching(excludeCategory: 'secret');
-    final animeHistory = allHistory.where((item) {
+    return allHistory.where((item) {
       final id = item.id.toLowerCase();
       final cat = item.category.toLowerCase();
       return cat == 'anime' || id.startsWith('anime:') || id.startsWith('yumei:');
     }).toList();
+  }
 
-    final allFavs = FavoritesService.instance.getFavorites().where((f) => f.category != 'secret').toList();
-    final animeFavs = allFavs.map<AnimeModel>((f) {
+  List<AnimeModel> _readAnimeFavorites() {
+    final allFavs = FavoritesService.instance.getFavorites(excludeCategory: 'secret');
+    return allFavs.map<AnimeModel>((f) {
       final cleanId = _cleanAnimeSlug(f.id);
       return AnimeModel(
         id: cleanId,
@@ -158,29 +180,49 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
         description: '',
       );
     }).toList();
+  }
 
+  void _updateHistoryAndFavorites() {
     setState(() {
-      _continueWatching = animeHistory;
-      _favorites = animeFavs;
+      _continueWatching = _readContinueWatching();
+      _favorites = _readAnimeFavorites();
     });
   }
 
-  Future<void> _loadAllData() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
-
-    _updateHistoryAndFavorites();
+  Future<void> _loadAllData({bool forceRefresh = false}) async {
+    final int gen = ++_loadGen;
+    final bool hadData = _hasLoadedOnce;
+    if (!hadData) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+        _continueWatching = _readContinueWatching();
+        _favorites = _readAnimeFavorites();
+      });
+    } else if (_errorMessage != null) {
+      setState(() {
+        _errorMessage = null;
+      });
+    }
 
     try {
-      final futures = _categories.map((cat) => widget.apiService.getAnimeCatalog(cat['id']!));
+      final futures = _categories.map((cat) => widget.apiService.getAnimeCatalog(cat['id']!, forceRefresh: forceRefresh));
       final results = await Future.wait(futures);
 
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
 
+      int totalItems = 0;
       for (int i = 0; i < _categories.length; i++) {
         _catalogData[_categories[i]['id']!] = results[i];
+        totalItems += results[i].length;
+      }
+
+      if (totalItems == 0 && !hadData) {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = 'Không thể tải danh mục Anime & Phim. Vui lòng kiểm tra mạng và thử lại.';
+        });
+        return;
       }
 
       // Select Featured Billboard Anime (random pool of 6 items)
@@ -204,25 +246,35 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
       pool.shuffle(Random());
       final featured = pool.take(6).toList();
 
+      _bannerIndexNotifier.value = 0;
       setState(() {
         _featuredList = featured;
-        _currentBannerIndex = 0;
+        _continueWatching = _readContinueWatching();
+        _favorites = _readAnimeFavorites();
+        _hasLoadedOnce = true;
+        _dirtyHistoryOrFavs = false;
         _isLoading = false;
       });
 
       _startBannerTimer();
 
-      // Auto-focus billboard play button for TV Remote
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _featuredList.isNotEmpty) {
-          _billboardPlayFocusNode.requestFocus();
-        }
-      });
+      // Auto-focus billboard play button CHỈ lần đầu tải khi tab active và Sidebar KHÔNG giữ focus
+      if (!hadData && widget.isActive) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !widget.isActive || _featuredList.isEmpty) return;
+          if (widget.isSidebarFocused?.call() ?? false) return;
+          if (_billboardPlayFocusNode.canRequestFocus) {
+            _billboardPlayFocusNode.requestFocus();
+          }
+        });
+      }
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _loadGen) {
         setState(() {
           _isLoading = false;
-          _errorMessage = 'Không thể tải danh mục Anime & Phim: $e';
+          if (!_hasLoadedOnce) {
+            _errorMessage = 'Không thể tải danh mục Anime & Phim: $e';
+          }
         });
       }
     }
@@ -234,6 +286,7 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
     if (widget.isActive != oldWidget.isActive) {
       if (widget.isActive) {
         _startBannerTimer();
+        _flushDirtyHistoryOrFavs();
       } else {
         _bannerTimer?.cancel();
       }
@@ -244,13 +297,13 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
     _bannerTimer?.cancel();
     if (!widget.isActive || _featuredList.length <= 1) return;
     _bannerTimer = Timer.periodic(const Duration(seconds: 7), (timer) {
-      if (!mounted || !widget.isActive || _isBannerInteracting) return;
+      if (!mounted || !widget.isActive || _bannerInteractingNotifier.value) return;
       if (ModalRoute.of(context)?.isCurrent != true) return;
       if (_bannerPageController.hasClients) {
-        final nextIndex = (_currentBannerIndex + 1) % _featuredList.length;
+        final nextIndex = (_bannerIndexNotifier.value + 1) % _featuredList.length;
         _bannerPageController.animateToPage(
           nextIndex,
-          duration: const Duration(milliseconds: 700),
+          duration: const Duration(milliseconds: 550),
           curve: Curves.easeInOutCubic,
         );
       }
@@ -301,11 +354,14 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
 
     final cleanId = _cleanAnimeSlug(item.mediaId.isNotEmpty ? item.mediaId : item.id);
     final epNum = _extractEpisodeNumber(item);
-    final isAnimeSeries = (item.category == 'anime' ||
-        item.id.startsWith('anime:') ||
-        item.id.startsWith('yumei:') ||
-        item.subtitle.toLowerCase().contains('tập') ||
-        item.episode > 0) && cleanId.isNotEmpty;
+    final isSingleMovie = cleanId.contains('yumei:m:') || cleanId.contains('yumei:movie:');
+    final isAnimeSeries = !isSingleMovie &&
+        (item.category == 'anime' ||
+            item.id.startsWith('anime:') ||
+            item.id.startsWith('yumei:') ||
+            item.subtitle.toLowerCase().contains('tập') ||
+            item.episode > 0) &&
+        cleanId.isNotEmpty;
 
     Duration startPos = Duration(milliseconds: item.positionMs);
     if (replaceContext == null) {
@@ -381,9 +437,11 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
     );
 
     if (replaceContext != null) {
-      Navigator.of(replaceContext).pushReplacement(playerRoute);
-    } else {
-      Navigator.of(context).push(playerRoute);
+      if (replaceContext.mounted) {
+        Navigator.of(replaceContext).pushReplacement(playerRoute);
+      }
+    } else if (mounted) {
+      Navigator.of(context).push(playerRoute).then((_) => _flushDirtyHistoryOrFavs());
     }
   }
 
@@ -407,7 +465,7 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
     if (!mounted || !targetContext.mounted || streams == null) return;
 
     if (streams.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      ScaffoldMessenger.of(targetContext).showSnackBar(
         SnackBar(
           content: Text('Không tìm thấy tập $episode hoặc đã hết các tập của $animeTitle!'),
           duration: const Duration(seconds: 3),
@@ -464,12 +522,12 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
         Navigator.of(replaceContext).pushReplacement(playerRoute);
       }
     } else if (mounted) {
-      Navigator.of(context).push(playerRoute);
+      Navigator.of(context).push(playerRoute).then((_) => _flushDirtyHistoryOrFavs());
     }
   }
 
   void _openContinueWatchingMenu(WatchHistoryItem item) async {
-    final favId = 'anime:${item.id.replaceAll(RegExp(r'^anime:|:ep:\d+$'), '')}';
+    final favId = 'anime:${_cleanAnimeSlug(item.id)}';
     final isFav = FavoritesService.instance.isFavorite(favId) ||
         FavoritesService.instance.isFavorite(item.id);
 
@@ -490,7 +548,7 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
           title: item.title,
           poster: item.poster,
           category: 'anime',
-          createdAt: DateTime.now().toIso8601String(),
+          createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
       );
       if (mounted) {
@@ -538,7 +596,7 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
           title: anime.name,
           poster: anime.poster,
           category: 'anime',
-          createdAt: DateTime.now().toIso8601String(),
+          createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
       );
       if (mounted) {
@@ -597,493 +655,445 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
       );
     }
 
+    final List<Widget> sections = [];
+    if (_featuredList.isNotEmpty) {
+      sections.add(_buildBillboardSlider());
+    }
+    sections.add(const SizedBox(height: 16));
+
+    if (_continueWatching.isNotEmpty) {
+      sections.add(_buildSectionHeader('▶ TIẾP TỤC XEM ANIME & PHIM', badge: 'LỊCH SỬ'));
+      sections.add(_buildContinueWatchingRow());
+      sections.add(const SizedBox(height: 24));
+    }
+
+    if (_favorites.isNotEmpty) {
+      sections.add(_buildSectionHeader('❤️ DANH SÁCH YÊU THÍCH CỦA BẠN', badge: 'YÊU THÍCH'));
+      sections.add(_buildAnimePosterRow(_favorites));
+      sections.add(const SizedBox(height: 24));
+    }
+
+    for (final cat in _categories) {
+      final list = _catalogData[cat['id']!] ?? const [];
+      if (list.isNotEmpty) {
+        sections.add(_buildSectionHeader(cat['title']!, badge: cat['badge']));
+        sections.add(_buildAnimePosterRow(list));
+        sections.add(const SizedBox(height: 24));
+      }
+    }
+    sections.add(const SizedBox(height: 32));
+
+    // Virtualize toàn bộ các hàng Anime theo chiều dọc bằng ListView.builder để tiết kiệm RAM trên Android TV yếu
     return Container(
       color: const Color(0xFF0F0F0F),
       child: RefreshIndicator(
-        onRefresh: _loadAllData,
+        onRefresh: () => _loadAllData(forceRefresh: true),
         color: const Color(0xFFE50914),
-        child: SingleChildScrollView(
+        child: ListView.builder(
           controller: _scrollController,
+          cacheExtent: 250,
           physics: const AlwaysScrollableScrollPhysics(),
-          child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 1. HERO BILLBOARD BANNER
-            if (_featuredList.isNotEmpty) _buildBillboardSlider(),
-
-            const SizedBox(height: 16),
-
-            // 2. CONTINUE WATCHING (▶ TIẾP TỤC XEM)
-            if (_continueWatching.isNotEmpty) ...[
-              _buildSectionHeader('▶ TIẾP TỤC XEM ANIME & PHIM', badge: 'LỊCH SỬ'),
-              _buildContinueWatchingRow(),
-              const SizedBox(height: 24),
-            ],
-
-            // 3. MY FAVORITES (❤️ DANH SÁCH YÊU THÍCH)
-            if (_favorites.isNotEmpty) ...[
-              _buildSectionHeader('❤️ DANH SÁCH YÊU THÍCH CỦA BẠN', badge: 'YÊU THÍCH'),
-              _buildAnimePosterRow(_favorites),
-              const SizedBox(height: 24),
-            ],
-
-            // 4. CATEGORY ROWS (MỖI FILTER 1 DÒNG DANH MỤC)
-            for (final cat in _categories) ...[
-              if ((_catalogData[cat['id']!] ?? []).isNotEmpty) ...[
-                _buildSectionHeader(cat['title']!, badge: cat['badge']),
-                _buildAnimePosterRow(_catalogData[cat['id']!]!),
-                const SizedBox(height: 24),
-              ],
-            ],
-
-            const SizedBox(height: 32),
-          ],
-        ),
+          itemCount: sections.length,
+          itemBuilder: (_, idx) => sections[idx],
         ),
       ),
     );
   }
 
   // =========================================================================
-  // HERO BILLBOARD BANNER
+  // HERO BILLBOARD BANNER (Scoped ValueListenableBuilder: đổi slide 7s KHÔNG rebuild 5 hàng phim bên dưới)
   // =========================================================================
   Widget _buildBillboardSlider() {
     if (_featuredList.isEmpty) return const SizedBox.shrink();
 
     return Focus(
-      canRequestFocus: false, // wrapper chỉ bắt phím/sự kiện, không nhận focus
+      canRequestFocus: false,
       skipTraversal: true,
       onFocusChange: (hasFocus) {
-        setState(() {
-          _isBannerInteracting = hasFocus;
-        });
+        _bannerInteractingNotifier.value = hasFocus;
       },
       child: MouseRegion(
-        onEnter: (_) {
-          setState(() {
-            _isBannerInteracting = true;
-          });
-        },
-        onExit: (_) {
-          setState(() {
-            _isBannerInteracting = false;
-          });
-        },
+        onEnter: (_) => _bannerInteractingNotifier.value = true,
+        onExit: (_) => _bannerInteractingNotifier.value = false,
         child: SizedBox(
           height: 330,
           width: double.infinity,
           child: Stack(
             children: [
-              PageView.builder(
-                controller: _bannerPageController,
-                itemCount: _featuredList.length,
-                onPageChanged: (index) {
-                  setState(() {
-                    _currentBannerIndex = index;
-                  });
-                },
-                itemBuilder: (context, index) {
-                  final anime = _featuredList[index];
-                  return ExcludeFocus(
-                    excluding: index != _currentBannerIndex,
-                    child: _buildBillboardItem(anime, isCurrent: index == _currentBannerIndex),
+              // 1. Sliding backdrop images only (zero FocusNodes inside PageView -> never dual-attaches)
+              ExcludeFocus(
+                excluding: true,
+                child: PageView.builder(
+                  controller: _bannerPageController,
+                  itemCount: _featuredList.length,
+                  onPageChanged: (index) {
+                    _bannerIndexNotifier.value = index;
+                  },
+                  itemBuilder: (context, index) {
+                    final anime = _featuredList[index];
+                    final bgUrl = anime.background.isNotEmpty ? anime.background : anime.poster;
+                    return Container(
+                      height: 330,
+                      width: double.infinity,
+                      color: const Color(0xFF0F0F0F),
+                      child: bgUrl.isNotEmpty
+                          ? CachedNetworkImage(
+                              imageUrl: bgUrl,
+                              fit: BoxFit.cover,
+                              alignment: Alignment.topCenter,
+                              memCacheWidth: 640,
+                              memCacheHeight: 360,
+                              fadeInDuration: Duration.zero,
+                              fadeOutDuration: Duration.zero,
+                              errorWidget: (_, __, ___) => const SizedBox(),
+                            )
+                          : const SizedBox(),
+                    );
+                  },
+                ),
+              ),
+
+              // 2. Lightweight static vignette overlays (2 layers instead of 3, shared across slides)
+              IgnorePointer(
+                child: Container(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        Color(0xFF0F0F0F),
+                        Color(0xE00F0F0F),
+                        Color(0x880F0F0F),
+                        Colors.transparent,
+                      ],
+                      stops: [0.0, 0.42, 0.72, 1.0],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                  ),
+                ),
+              ),
+              IgnorePointer(
+                child: Container(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [Color(0xFF0F0F0F), Colors.transparent],
+                      stops: [0.0, 0.72],
+                      begin: Alignment.bottomCenter,
+                      end: Alignment.center,
+                    ),
+                  ),
+                ),
+              ),
+
+              // 3. Static-focus Billboard Metadata & Action Bar (single FocusNode never migrates across slides)
+              ValueListenableBuilder<int>(
+                valueListenable: _bannerIndexNotifier,
+                builder: (context, bannerIdx, _) {
+                  final safeIdx = bannerIdx.clamp(0, _featuredList.length - 1);
+                  final anime = _featuredList[safeIdx];
+                  final favId = 'anime:${anime.id}';
+
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(32, 28, 32, 24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE50914),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text(
+                                'ANIME YUMEI',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            const Text(
+                              'FULL HD • THUYẾT MINH & LỒNG TIẾNG',
+                              style: TextStyle(
+                                color: Color(0xFF38BDF8),
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          anime.name,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 26,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.5,
+                            height: 1.15,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 8),
+                        if (anime.description.isNotEmpty) ...[
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 620),
+                            child: Text(
+                              anime.description,
+                              style: const TextStyle(
+                                color: Color(0xFFCBD5E1),
+                                fontSize: 12,
+                                height: 1.4,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                        ] else
+                          const SizedBox(height: 12),
+                        Focus(
+                          canRequestFocus: false,
+                          skipTraversal: true,
+                          onKeyEvent: (node, event) {
+                            if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                              _scrollToTopOnBillboardFocus();
+                              return KeyEventResult.handled;
+                            }
+                            return KeyEventResult.ignored;
+                          },
+                          child: Row(
+                            children: [
+                              TvFocusableCard(
+                                focusNode: _billboardPlayFocusNode,
+                                verticalScrollAlignment: 0.0,
+                                onFocusChange: (hasFocus) {
+                                  if (hasFocus) _scrollToTopOnBillboardFocus();
+                                },
+                                onTap: () => _openDetail(anime),
+                                borderRadius: BorderRadius.circular(6),
+                                scale: 1.06,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFE50914),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20),
+                                      SizedBox(width: 6),
+                                      Text(
+                                        'Xem Ngay',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              TvFocusableCard(
+                                verticalScrollAlignment: 0.0,
+                                onFocusChange: (hasFocus) {
+                                  if (hasFocus) _scrollToTopOnBillboardFocus();
+                                },
+                                onTap: () => _openDetail(anime),
+                                borderRadius: BorderRadius.circular(6),
+                                scale: 1.06,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withOpacity(0.18),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(color: Colors.white24),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.info_outline_rounded, color: Colors.white, size: 18),
+                                      SizedBox(width: 6),
+                                      Text(
+                                        'Chi Tiết',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              ValueListenableBuilder<int>(
+                                valueListenable: FavoritesService.instance.changeNotifier,
+                                builder: (_, __, ___) {
+                                  final isFav = FavoritesService.instance.isFavorite(favId);
+                                  return TvFocusableCard(
+                                    verticalScrollAlignment: 0.0,
+                                    onFocusChange: (hasFocus) {
+                                      if (hasFocus) _scrollToTopOnBillboardFocus();
+                                    },
+                                    onTap: () {
+                                      final nowFav = FavoritesService.instance.toggleFavorite(
+                                        FavoriteItem(
+                                          id: favId,
+                                          title: anime.name,
+                                          poster: anime.poster,
+                                          category: 'anime',
+                                          createdAt: DateTime.now().toUtc().toIso8601String(),
+                                        ),
+                                      );
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(nowFav ? 'Đã thêm vào Yêu thích' : 'Đã xóa khỏi Yêu thích'),
+                                          backgroundColor: nowFav ? const Color(0xFFE50914) : Colors.grey[800],
+                                          duration: const Duration(seconds: 2),
+                                        ),
+                                      );
+                                    },
+                                    borderRadius: BorderRadius.circular(6),
+                                    scale: 1.06,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white.withOpacity(0.12),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: Colors.white24),
+                                      ),
+                                      child: Icon(
+                                        isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                                        color: isFav ? const Color(0xFFE50914) : Colors.white,
+                                        size: 18,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   );
                 },
               ),
 
-              // Left Arrow (Mouse-only — excluded from TV D-pad focus)
+              // 4. Hover Arrows (Mouse-only — excluded from TV D-pad focus)
               if (_featuredList.length > 1)
-                Positioned(
-                  left: 16,
-                  top: 0,
-                  bottom: 0,
-                  child: ExcludeFocus(
-                    excluding: true,
-                    child: Center(
-                      child: AnimatedOpacity(
-                        duration: const Duration(milliseconds: 200),
-                        opacity: _isBannerInteracting ? 1.0 : 0.0,
-                        child: IgnorePointer(
-                          ignoring: !_isBannerInteracting,
-                          child: IconButton(
-                            style: IconButton.styleFrom(
-                              backgroundColor: Colors.black.withOpacity(0.55),
-                              foregroundColor: Colors.white,
-                              shape: const CircleBorder(),
-                              padding: const EdgeInsets.all(12),
+                ValueListenableBuilder<bool>(
+                  valueListenable: _bannerInteractingNotifier,
+                  builder: (_, interacting, __) {
+                    if (!interacting) return const SizedBox.shrink();
+                    return Stack(
+                      children: [
+                        Positioned(
+                          left: 16,
+                          top: 0,
+                          bottom: 0,
+                          child: ExcludeFocus(
+                            excluding: true,
+                            child: Center(
+                              child: IconButton(
+                                style: IconButton.styleFrom(
+                                  backgroundColor: Colors.black.withOpacity(0.55),
+                                  foregroundColor: Colors.white,
+                                  shape: const CircleBorder(),
+                                  padding: const EdgeInsets.all(12),
+                                ),
+                                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+                                onPressed: () {
+                                  final prevIndex = (_bannerIndexNotifier.value - 1 + _featuredList.length) % _featuredList.length;
+                                  _bannerPageController.animateToPage(
+                                    prevIndex,
+                                    duration: const Duration(milliseconds: 350),
+                                    curve: Curves.easeOutCubic,
+                                  );
+                                },
+                              ),
                             ),
-                            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
-                            onPressed: () {
-                              final prevIndex = (_currentBannerIndex - 1 + _featuredList.length) % _featuredList.length;
-                              _bannerPageController.animateToPage(
-                                prevIndex,
-                                duration: const Duration(milliseconds: 400),
-                                curve: Curves.easeOutCubic,
-                              );
-                            },
                           ),
                         ),
-                      ),
-                    ),
-                  ),
-                ),
-
-              // Right Arrow (Mouse-only — excluded from TV D-pad focus)
-              if (_featuredList.length > 1)
-                Positioned(
-                  right: 16,
-                  top: 0,
-                  bottom: 0,
-                  child: ExcludeFocus(
-                    excluding: true,
-                    child: Center(
-                      child: AnimatedOpacity(
-                        duration: const Duration(milliseconds: 200),
-                        opacity: _isBannerInteracting ? 1.0 : 0.0,
-                        child: IgnorePointer(
-                          ignoring: !_isBannerInteracting,
-                          child: IconButton(
-                            style: IconButton.styleFrom(
-                              backgroundColor: Colors.black.withOpacity(0.55),
-                              foregroundColor: Colors.white,
-                              shape: const CircleBorder(),
-                              padding: const EdgeInsets.all(12),
+                        Positioned(
+                          right: 16,
+                          top: 0,
+                          bottom: 0,
+                          child: ExcludeFocus(
+                            excluding: true,
+                            child: Center(
+                              child: IconButton(
+                                style: IconButton.styleFrom(
+                                  backgroundColor: Colors.black.withOpacity(0.55),
+                                  foregroundColor: Colors.white,
+                                  shape: const CircleBorder(),
+                                  padding: const EdgeInsets.all(12),
+                                ),
+                                icon: const Icon(Icons.arrow_forward_ios_rounded, size: 20),
+                                onPressed: () {
+                                  final nextIndex = (_bannerIndexNotifier.value + 1) % _featuredList.length;
+                                  _bannerPageController.animateToPage(
+                                    nextIndex,
+                                    duration: const Duration(milliseconds: 350),
+                                    curve: Curves.easeOutCubic,
+                                  );
+                                },
+                              ),
                             ),
-                            icon: const Icon(Icons.arrow_forward_ios_rounded, size: 20),
-                            onPressed: () {
-                              final nextIndex = (_currentBannerIndex + 1) % _featuredList.length;
-                              _bannerPageController.animateToPage(
-                                nextIndex,
-                                duration: const Duration(milliseconds: 400),
-                                curve: Curves.easeOutCubic,
-                              );
-                            },
                           ),
                         ),
-                      ),
-                    ),
-                  ),
+                      ],
+                    );
+                  },
                 ),
 
-              // Slide Indicator Dots
+              // 5. Slide Indicator Dots (Scoped rebuild)
               if (_featuredList.length > 1)
                 Positioned(
                   bottom: 16,
                   right: 32,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: List.generate(_featuredList.length, (i) {
-                      final isActive = i == _currentBannerIndex;
-                      return GestureDetector(
-                        onTap: () {
-                          _bannerPageController.animateToPage(
-                            i,
-                            duration: const Duration(milliseconds: 400),
-                            curve: Curves.easeInOut,
-                          );
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 300),
-                          margin: const EdgeInsets.symmetric(horizontal: 4),
-                          width: isActive ? 24 : 8,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            color: isActive ? const Color(0xFFE50914) : Colors.white.withOpacity(0.35),
-                            borderRadius: BorderRadius.circular(3),
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _bannerIndexNotifier,
+                    builder: (_, currentIdx, __) => Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: List.generate(_featuredList.length, (i) {
+                        final isActive = i == currentIdx;
+                        return GestureDetector(
+                          onTap: () {
+                            _bannerPageController.animateToPage(
+                              i,
+                              duration: const Duration(milliseconds: 350),
+                              curve: Curves.easeInOut,
+                            );
+                          },
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 4),
+                            width: isActive ? 22 : 8,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: isActive ? const Color(0xFFE50914) : Colors.white.withOpacity(0.35),
+                              borderRadius: BorderRadius.circular(3),
+                            ),
                           ),
-                        ),
-                      );
-                    }),
+                        );
+                      }),
+                    ),
                   ),
                 ),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildBillboardItem(AnimeModel anime, {required bool isCurrent}) {
-    final bgUrl = anime.background.isNotEmpty ? anime.background : anime.poster;
-    final favId = 'anime:${anime.id}';
-    final isFav = FavoritesService.instance.isFavorite(favId);
-
-    return Container(
-      height: 330,
-      width: double.infinity,
-      decoration: const BoxDecoration(
-        color: Color(0xFF0F0F0F),
-      ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Background Backdrop Image
-          if (bgUrl.isNotEmpty)
-            Positioned.fill(
-              child: CachedNetworkImage(
-                imageUrl: bgUrl,
-                fit: BoxFit.cover,
-                alignment: Alignment.topCenter,
-                memCacheWidth: 720,
-                errorWidget: (_, __, ___) => const SizedBox(),
-              ),
-            ),
-
-          // Vignette Gradient Left-to-Right
-          Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                colors: [
-                  Color(0xFF0F0F0F),
-                  Color(0xE60F0F0F),
-                  Color(0x990F0F0F),
-                  Colors.transparent,
-                ],
-                stops: [0.0, 0.45, 0.75, 1.0],
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-              ),
-            ),
-          ),
-
-          // Vignette Gradient Bottom-to-Top
-          Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                colors: [Color(0xFF0F0F0F), Colors.transparent],
-                stops: [0.0, 0.75],
-                begin: Alignment.bottomCenter,
-                end: Alignment.center,
-              ),
-            ),
-          ),
-
-          // Top subtle shade
-          Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                colors: [Color(0x80000000), Colors.transparent],
-                stops: [0.0, 0.3],
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-              ),
-            ),
-          ),
-
-          // Billboard Content
-          Padding(
-            padding: const EdgeInsets.fromLTRB(32, 28, 32, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                // Badge
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFE50914),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: const Text(
-                        'ANIME YUMEI',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.6,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'FULL HD • THUYẾT MINH & LỒNG TIẾNG',
-                      style: TextStyle(
-                        color: Color(0xFF38BDF8),
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-
-                // Title
-                Text(
-                  anime.name,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 26,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -0.5,
-                    height: 1.15,
-                    shadows: [
-                      Shadow(color: Colors.black, blurRadius: 10, offset: Offset(0, 2)),
-                    ],
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 8),
-
-                // Description
-                if (anime.description.isNotEmpty) ...[
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 620),
-                    child: Text(
-                      anime.description,
-                      style: const TextStyle(
-                        color: Color(0xFFCBD5E1),
-                        fontSize: 12,
-                        height: 1.4,
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ] else
-                  const SizedBox(height: 12),
-
-                // Action Buttons
-                Focus(
-                  canRequestFocus: false, // wrapper chỉ bắt phím/sự kiện, không nhận focus
-                  skipTraversal: true,
-                  onKeyEvent: (node, event) {
-                    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                      _scrollToTopOnBillboardFocus();
-                      return KeyEventResult.handled;
-                    }
-                    return KeyEventResult.ignored;
-                  },
-                  child: Row(
-                    children: [
-                      // Button 1: Xem Ngay
-                      TvFocusableCard(
-                        focusNode: isCurrent ? _billboardPlayFocusNode : null,
-                        verticalScrollAlignment: 0.0,
-                        onFocusChange: (hasFocus) {
-                          if (hasFocus) _scrollToTopOnBillboardFocus();
-                        },
-                        onTap: () => _openDetail(anime),
-                        borderRadius: BorderRadius.circular(6),
-                        scale: 1.08,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFE50914),
-                            borderRadius: BorderRadius.circular(6),
-                            boxShadow: [
-                              BoxShadow(
-                                color: const Color(0xFFE50914).withOpacity(0.4),
-                                blurRadius: 10,
-                                offset: const Offset(0, 3),
-                              ),
-                            ],
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20),
-                              SizedBox(width: 6),
-                              Text(
-                                'Xem Ngay',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-
-                      // Button 2: Thông tin chi tiết
-                      TvFocusableCard(
-                        verticalScrollAlignment: 0.0,
-                        onFocusChange: (hasFocus) {
-                          if (hasFocus) _scrollToTopOnBillboardFocus();
-                        },
-                        onTap: () => _openDetail(anime),
-                        borderRadius: BorderRadius.circular(6),
-                        scale: 1.08,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.18),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.white24),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.info_outline_rounded, color: Colors.white, size: 18),
-                              SizedBox(width: 6),
-                              Text(
-                                'Chi Tiết',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-
-                      // Button 3: Yêu Thích
-                      TvFocusableCard(
-                        onFocusChange: (hasFocus) {
-                          if (hasFocus) _scrollToTopOnBillboardFocus();
-                        },
-                        onTap: () {
-                          final nowFav = FavoritesService.instance.toggleFavorite(
-                            FavoriteItem(
-                              id: favId,
-                              title: anime.name,
-                              poster: anime.poster,
-                              category: 'anime',
-                              createdAt: DateTime.now().toIso8601String(),
-                            ),
-                          );
-                          setState(() {});
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(nowFav ? 'Đã thêm vào Yêu thích' : 'Đã xóa khỏi Yêu thích'),
-                              backgroundColor: nowFav ? const Color(0xFFE50914) : Colors.grey[800],
-                              duration: const Duration(seconds: 2),
-                            ),
-                          );
-                        },
-                        borderRadius: BorderRadius.circular(6),
-                        scale: 1.08,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.12),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.white24),
-                          ),
-                          child: Icon(
-                            isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                            color: isFav ? const Color(0xFFE50914) : Colors.white,
-                            size: 18,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -1167,7 +1177,10 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
                         child: CachedNetworkImage(
                           imageUrl: item.poster,
                           fit: BoxFit.cover,
-                          memCacheWidth: 440,
+                          memCacheWidth: 220,
+                          memCacheHeight: 124,
+                          fadeInDuration: Duration.zero,
+                          fadeOutDuration: Duration.zero,
                           placeholder: (_, __) => Container(color: const Color(0xFF202020)),
                           errorWidget: (_, __, ___) => Container(
                             color: const Color(0xFF202020),
@@ -1306,13 +1319,6 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
                     color: const Color(0xFF1A1A1A),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: Colors.white.withOpacity(0.06)),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.35),
-                        blurRadius: 6,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
                   ),
                   child: Stack(
                     fit: StackFit.expand,
@@ -1322,8 +1328,10 @@ class NetflixAnimeScreenState extends State<NetflixAnimeScreen> {
                         child: CachedNetworkImage(
                           imageUrl: anime.poster,
                           fit: BoxFit.cover,
-                          memCacheWidth: 260,
-                          memCacheHeight: 390,
+                          memCacheWidth: 180,
+                          memCacheHeight: 260,
+                          fadeInDuration: Duration.zero,
+                          fadeOutDuration: Duration.zero,
                           placeholder: (_, __) => Container(
                             color: const Color(0xFF1E1E1E),
                             child: const Center(

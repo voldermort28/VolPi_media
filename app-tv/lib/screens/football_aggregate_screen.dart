@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../api/api_service.dart';
@@ -30,9 +32,15 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
   List<MatchModel> _gavangMatches = [];
   List<MatchModel> _veboMatches = [];
   List<MatchModel> _socoliveMatches = [];
+  List<MatchModel> _filteredGavang = [];
+  List<MatchModel> _filteredVebo = [];
+  List<MatchModel> _filteredSocolive = [];
   bool _isLoading = true;
   bool _isRefreshing = false;
   String? _errorMessage;
+  DateTime? _lastLoadedAt;
+  int _loadGen = 0;
+  Timer? _liveClockTimer;
 
   final FocusNode _firstCardFocusNode = FocusNode();
   FocusNode get firstMatchFocusNode => _firstCardFocusNode;
@@ -52,19 +60,38 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
   @override
   void initState() {
     super.initState();
-    _loadAllMatches(forceRefresh: true);
+    _loadAllMatches(forceRefresh: false);
+    _syncLiveClockTimer();
   }
 
   @override
   void didUpdateWidget(covariant FootballAggregateScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.isActive != oldWidget.isActive) {
+      _syncLiveClockTimer();
+    }
     if (widget.isActive && !oldWidget.isActive) {
-      _loadAllMatches(forceRefresh: true);
+      if (_lastLoadedAt == null || DateTime.now().difference(_lastLoadedAt!).inSeconds >= 60) {
+        _loadAllMatches(forceRefresh: false);
+      }
+    }
+  }
+
+  void _syncLiveClockTimer() {
+    if (widget.isActive) {
+      _liveClockTimer ??= Timer.periodic(const Duration(seconds: 60), (_) {
+        if (!mounted || !widget.isActive) return;
+        setState(_recomputeFiltered);
+      });
+    } else {
+      _liveClockTimer?.cancel();
+      _liveClockTimer = null;
     }
   }
 
   @override
   void dispose() {
+    _liveClockTimer?.cancel();
     _firstCardFocusNode.dispose();
     super.dispose();
   }
@@ -75,28 +102,18 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
       return !m.isFinishedMatch &&
           (m.isFamous || m.isVietnam || m.isMuFavorite || m.isFavorite || m.isHot || m.isPremierLeagueOrC1);
     }
-    if (filterId == 'live') {
-      return m.isOngoingNow && !m.isFinishedMatch;
-    }
-    if (filterId == 'finished') {
-      return m.isFinishedMatch;
-    }
-    if (filterId == 'epl') {
-      return m.isPremierLeagueOrC1 &&
-          (m.league.toLowerCase().contains('premier') || m.league.toLowerCase().contains('ngoại hạng') || m.league.toLowerCase().contains('epl'));
-    }
-    if (filterId == 'c1') {
-      return m.isPremierLeagueOrC1 &&
-          (m.league.toLowerCase().contains('champions') || m.league.toLowerCase().contains('cúp c1') || m.league.toLowerCase().contains('ucl'));
-    }
-    if (filterId == 'vietnam') {
-      return m.isVietnam;
-    }
-    return true;
+    return m.matchesLeagueCategory(filterId);
+  }
+
+  void _recomputeFiltered() {
+    _filteredGavang = _gavangMatches.where((m) => _matchPassesFilter(m, _selectedFilterId)).toList();
+    _filteredVebo = _veboMatches.where((m) => _matchPassesFilter(m, _selectedFilterId)).toList();
+    _filteredSocolive = _socoliveMatches.where((m) => _matchPassesFilter(m, _selectedFilterId)).toList();
   }
 
   Future<void> _loadAllMatches({bool forceRefresh = true}) async {
     if (!mounted) return;
+    final int gen = ++_loadGen;
     final hasCachedMatches = _gavangMatches.isNotEmpty || _veboMatches.isNotEmpty || _socoliveMatches.isNotEmpty;
     setState(() {
       if (hasCachedMatches) {
@@ -108,26 +125,43 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
     });
 
     try {
+      int errorCount = 0;
       final results = await Future.wait([
-        widget.apiService.getLiveMatches(forceRefresh: forceRefresh, source: 'gavang').catchError((_) => <MatchModel>[]),
-        widget.apiService.getLiveMatches(forceRefresh: forceRefresh, source: 'vebo').catchError((_) => <MatchModel>[]),
-        widget.apiService.getLiveMatches(forceRefresh: forceRefresh, source: 'socolive').catchError((_) => <MatchModel>[]),
+        widget.apiService.getLiveMatches(forceRefresh: forceRefresh, source: 'gavang').catchError((_) {
+          errorCount++;
+          return <MatchModel>[];
+        }),
+        widget.apiService.getLiveMatches(forceRefresh: forceRefresh, source: 'vebo').catchError((_) {
+          errorCount++;
+          return <MatchModel>[];
+        }),
+        widget.apiService.getLiveMatches(forceRefresh: forceRefresh, source: 'socolive').catchError((_) {
+          errorCount++;
+          return <MatchModel>[];
+        }),
       ]);
 
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
 
       final gv = results[0].where((m) => !m.isEsports).toList();
       final vb = results[1].where((m) => !m.isEsports).toList();
       final sc = results[2].where((m) => !m.isEsports).toList();
 
-      MatchModel.sortByPriority(gv);
-      MatchModel.sortByPriority(vb);
-      MatchModel.sortByPriority(sc);
+      if (!hasCachedMatches && gv.isEmpty && vb.isEmpty && sc.isEmpty && errorCount == 3) {
+        setState(() {
+          _isLoading = false;
+          _isRefreshing = false;
+          _errorMessage = 'Không thể kết nối máy chủ lịch thi đấu. Vui lòng kiểm tra mạng và thử lại.';
+        });
+        return;
+      }
 
       setState(() {
         _gavangMatches = gv;
         _veboMatches = vb;
         _socoliveMatches = sc;
+        _recomputeFiltered();
+        _lastLoadedAt = DateTime.now();
         _isLoading = false;
         _isRefreshing = false;
       });
@@ -135,13 +169,13 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
       // Tự động focus vào thẻ trận đầu tiên cho Remote TV nếu mới tải lần đầu và đang ở tab này
       if (!hasCachedMatches && widget.isActive) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && (_gavangMatches.isNotEmpty || _veboMatches.isNotEmpty || _socoliveMatches.isNotEmpty)) {
+          if (mounted && (_filteredGavang.isNotEmpty || _filteredVebo.isNotEmpty || _filteredSocolive.isNotEmpty)) {
             _firstCardFocusNode.requestFocus();
           }
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _loadGen) {
         setState(() {
           _isLoading = false;
           _isRefreshing = false;
@@ -154,6 +188,17 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
   }
 
   void _onMatchSelected(MatchModel match) async {
+    if (match.isFinishedMatch) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Trận đấu này đã kết thúc.'),
+          backgroundColor: Color(0xFF475569),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
     final streams = await LoadingDialogHelper.runWithLoading(
       context,
       () => widget.apiService.getMatchStreams(match.id, source: match.source),
@@ -191,10 +236,14 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bool isDrawerMode = Platform.isIOS || MediaQuery.of(context).size.width < 750;
-    final bool isMobile = MediaQuery.of(context).size.width < 700;
+    final double screenWidth = MediaQuery.sizeOf(context).width;
+    final bool isDrawerMode = (!kIsWeb && Platform.isIOS) || screenWidth < 750;
+    final bool isMobile = screenWidth < 700;
 
     final totalCount = _gavangMatches.length + _veboMatches.length + _socoliveMatches.length;
+    final bool gvFirst = _filteredGavang.isNotEmpty;
+    final bool vbFirst = !gvFirst && _filteredVebo.isNotEmpty;
+    final bool scFirst = !gvFirst && !vbFirst && _filteredSocolive.isNotEmpty;
 
     return Column(
       children: [
@@ -299,6 +348,7 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
                   onTap: () {
                     setState(() {
                       _selectedFilterId = filter['id']!;
+                      _recomputeFiltered();
                     });
                   },
                   borderRadius: BorderRadius.circular(16),
@@ -356,6 +406,7 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
                           Text(_errorMessage!, style: const TextStyle(color: Colors.white70, fontSize: 13)),
                           const SizedBox(height: 16),
                           TvFocusableCard(
+                            autoFocus: true,
                             onTap: () => _loadAllMatches(forceRefresh: true),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -381,8 +432,8 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
                               badgeText: 'Trực tiếp HD',
                               iconEmoji: '🐓',
                               accentColor: const Color(0xFFF59E0B),
-                              matches: _gavangMatches.where((m) => _matchPassesFilter(m, _selectedFilterId)).toList(),
-                              isFirstCategory: true,
+                              matches: _filteredGavang,
+                              isFirstCategory: gvFirst,
                               isMobile: isMobile,
                             ),
                             const SizedBox(height: 20),
@@ -393,8 +444,8 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
                               badgeText: 'Bình luận TV',
                               iconEmoji: '⛵',
                               accentColor: const Color(0xFF0284C7),
-                              matches: _veboMatches.where((m) => _matchPassesFilter(m, _selectedFilterId)).toList(),
-                              isFirstCategory: false,
+                              matches: _filteredVebo,
+                              isFirstCategory: vbFirst,
                               isMobile: isMobile,
                             ),
                             const SizedBox(height: 20),
@@ -405,8 +456,8 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
                               badgeText: 'Đa luồng BLV',
                               iconEmoji: '⚡',
                               accentColor: const Color(0xFF10B981),
-                              matches: _socoliveMatches.where((m) => _matchPassesFilter(m, _selectedFilterId)).toList(),
-                              isFirstCategory: false,
+                              matches: _filteredSocolive,
+                              isFirstCategory: scFirst,
                               isMobile: isMobile,
                             ),
                           ],
@@ -605,6 +656,8 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
                               height: isMobile ? 16 : 18,
                               memCacheWidth: 48,
                               memCacheHeight: 48,
+                              fadeInDuration: Duration.zero,
+                              fadeOutDuration: Duration.zero,
                               fit: BoxFit.contain,
                               errorWidget: (_, __, ___) => const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
                             )
@@ -637,6 +690,8 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
                               height: isMobile ? 16 : 18,
                               memCacheWidth: 48,
                               memCacheHeight: 48,
+                              fadeInDuration: Duration.zero,
+                              fadeOutDuration: Duration.zero,
                               fit: BoxFit.contain,
                               errorWidget: (_, __, ___) => const Icon(Icons.shield_outlined, size: 14, color: Colors.white30),
                             )
@@ -669,7 +724,9 @@ class FootballAggregateScreenState extends State<FootballAggregateScreen> {
                     Text(
                       match.score.isNotEmpty
                           ? match.score
-                          : (match.isOngoingNow ? match.liveMinuteLabel : match.time),
+                          : (match.isOngoingNow
+                              ? match.liveMinuteLabel
+                              : (match.vietnamTimeLabel.isNotEmpty ? match.vietnamTimeLabel : match.time)),
                       style: TextStyle(
                         color: match.isOngoingNow ? const Color(0xFF38BDF8) : Colors.white60,
                         fontSize: isMobile ? 9.5 : 10.5,

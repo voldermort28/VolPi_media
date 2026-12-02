@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -32,6 +33,9 @@ class TelegramScreenState extends State<TelegramScreen> {
 
   final FocusNode _sourceButtonFocusNode = FocusNode(debugLabel: 'TelegramSourceButton');
   final FocusNode _firstCardFocusNode = FocusNode(debugLabel: 'TelegramFirstCard');
+  final FocusNode _searchCardFocusNode = FocusNode(debugLabel: 'TelegramSearchCard');
+  final FocusNode _searchTextFieldFocusNode = FocusNode(debugLabel: 'TelegramSearchInput');
+  bool _isSearchActive = false;
 
   // Smooth pagination / lazy load on scroll
   final ScrollController _scrollController = ScrollController();
@@ -39,6 +43,12 @@ class TelegramScreenState extends State<TelegramScreen> {
   int _displayLimit = _pageSize;
   bool _isLoadingMore = false;
   int _loadRequestId = 0;
+  Timer? _loadMoreTimer;
+
+  // Memoized filtered videos cache
+  int _videosVersion = 0;
+  String? _lastFilterKey;
+  List<TelegramVideoModel> _cachedFilteredVideos = const [];
 
   FocusNode get firstCardFocusNode => _firstCardFocusNode;
 
@@ -46,15 +56,25 @@ class TelegramScreenState extends State<TelegramScreen> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    _searchTextFieldFocusNode.addListener(() {
+      if (mounted && !_searchTextFieldFocusNode.hasFocus && _isSearchActive) {
+        setState(() {
+          _isSearchActive = false;
+        });
+      }
+    });
     _loadSources();
   }
 
   @override
   void dispose() {
+    _loadMoreTimer?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _sourceButtonFocusNode.dispose();
     _firstCardFocusNode.dispose();
+    _searchCardFocusNode.dispose();
+    _searchTextFieldFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -69,13 +89,16 @@ class TelegramScreenState extends State<TelegramScreen> {
   void _loadMoreVideos() {
     final filtered = _getFilteredVideos();
     if (!_isLoadingMore && _displayLimit < filtered.length) {
+      final int reqId = _loadRequestId;
       setState(() {
         _isLoadingMore = true;
       });
-      Future.delayed(const Duration(milliseconds: 100), () {
-        if (!mounted) return;
+      _loadMoreTimer?.cancel();
+      _loadMoreTimer = Timer(const Duration(milliseconds: 100), () {
+        if (!mounted || reqId != _loadRequestId) return;
+        final currentLen = _getFilteredVideos().length;
         setState(() {
-          _displayLimit = math.min(_displayLimit + _pageSize, filtered.length);
+          _displayLimit = math.min(_displayLimit + _pageSize, currentLen);
           _isLoadingMore = false;
         });
       });
@@ -83,12 +106,21 @@ class TelegramScreenState extends State<TelegramScreen> {
   }
 
   List<TelegramVideoModel> _getFilteredVideos() {
-    if (_searchQuery.isEmpty) return _videos;
-    return _videos.where((v) {
-      return v.title.toLowerCase().contains(_searchQuery) ||
-          v.fileName.toLowerCase().contains(_searchQuery) ||
-          v.caption.toLowerCase().contains(_searchQuery);
-    }).toList();
+    final key = '$_videosVersion|$_searchQuery';
+    if (_lastFilterKey == key) return _cachedFilteredVideos;
+    final List<TelegramVideoModel> res;
+    if (_searchQuery.isEmpty) {
+      res = _videos;
+    } else {
+      res = _videos.where((v) {
+        return v.title.toLowerCase().contains(_searchQuery) ||
+            v.fileName.toLowerCase().contains(_searchQuery) ||
+            v.caption.toLowerCase().contains(_searchQuery);
+      }).toList();
+    }
+    _lastFilterKey = key;
+    _cachedFilteredVideos = res;
+    return res;
   }
 
   Future<void> refresh() async {
@@ -122,6 +154,7 @@ class TelegramScreenState extends State<TelegramScreen> {
         setState(() {
           _selectedSource = null;
           _videos = [];
+          _videosVersion++;
         });
       }
     } catch (e) {
@@ -134,11 +167,13 @@ class TelegramScreenState extends State<TelegramScreen> {
   }
 
   void _selectSource(TelegramSourceModel source, {bool forceRefresh = false}) {
+    _loadMoreTimer?.cancel();
     setState(() {
       _selectedSource = source;
       _searchQuery = '';
       _searchController.clear();
       _displayLimit = _pageSize;
+      _isLoadingMore = false;
     });
     if (_scrollController.hasClients) {
       _scrollController.jumpTo(0);
@@ -148,9 +183,11 @@ class TelegramScreenState extends State<TelegramScreen> {
 
   Future<void> _loadVideos(String channelId, {bool forceRefresh = false}) async {
     if (!mounted) return;
+    _loadMoreTimer?.cancel();
     final int reqId = ++_loadRequestId;
     setState(() {
       _isLoading = true;
+      _isLoadingMore = false;
       _errorMessage = null;
       _displayLimit = _pageSize;
     });
@@ -162,11 +199,13 @@ class TelegramScreenState extends State<TelegramScreen> {
       if (result != null) {
         setState(() {
           _videos = result.videos;
+          _videosVersion++;
           _isLoading = false;
         });
       } else {
         setState(() {
           _videos = [];
+          _videosVersion++;
           _isLoading = false;
           _errorMessage = 'Không có video nào trong kênh này hoặc tài khoản chưa có quyền truy cập.';
         });
@@ -241,20 +280,23 @@ class TelegramScreenState extends State<TelegramScreen> {
             ),
           ],
         ),
-        content: SizedBox(
-          width: 440,
-          child: _sources.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
-                  child: Text(
-                    'Chưa có kênh Telegram nào được thêm.\nVui lòng vào website quản trị để thêm kênh.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                )
-              : ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: _sources.length,
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(dialogCtx).height * 0.65,
+          ),
+          child: SizedBox(
+            width: 440,
+            child: _sources.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Text(
+                      'Chưa có kênh Telegram nào được thêm.\nVui lòng vào website quản trị để thêm kênh.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: _sources.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 8),
                   itemBuilder: (ctx, index) {
                     final source = _sources[index];
@@ -320,6 +362,7 @@ class TelegramScreenState extends State<TelegramScreen> {
                     );
                   },
                 ),
+          ),
         ),
       ),
     );
@@ -327,18 +370,16 @@ class TelegramScreenState extends State<TelegramScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0F0F0F),
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildTopBar(),
-            Expanded(
-              child: _buildBody(),
-            ),
-          ],
-        ),
+    return ColoredBox(
+      color: const Color(0xFF0F0F0F),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildTopBar(),
+          Expanded(
+            child: _buildBody(),
+          ),
+        ],
       ),
     );
   }
@@ -387,74 +428,134 @@ class TelegramScreenState extends State<TelegramScreen> {
 
           const SizedBox(width: 12),
 
-          // Search Field
+          // Search Field (TV-safe browse vs input mode)
           Expanded(
-            child: Container(
-              height: 38,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1C1C1C),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFF2E2E2E)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.search_rounded, color: Colors.white54, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                      decoration: const InputDecoration(
-                        hintText: 'Tìm kiếm phim trong kênh này...',
-                        hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
-                        border: InputBorder.none,
-                        isDense: true,
-                        contentPadding: EdgeInsets.zero,
+            child: _isSearchActive
+                ? Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1C1C1C),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFF38BDF8), width: 1.5),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.search_rounded, color: Color(0xFF38BDF8), size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _searchController,
+                            focusNode: _searchTextFieldFocusNode,
+                            autofocus: true,
+                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                            decoration: const InputDecoration(
+                              hintText: 'Tìm kiếm phim trong kênh này...',
+                              hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
+                              border: InputBorder.none,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                            onChanged: (val) {
+                              setState(() {
+                                _searchQuery = val.trim().toLowerCase();
+                                _displayLimit = _pageSize;
+                              });
+                              if (_scrollController.hasClients) {
+                                _scrollController.jumpTo(0);
+                              }
+                            },
+                            onSubmitted: (_) {
+                              setState(() => _isSearchActive = false);
+                              _searchCardFocusNode.requestFocus();
+                            },
+                          ),
+                        ),
+                        if (_searchQuery.isNotEmpty)
+                          GestureDetector(
+                            onTap: () {
+                              setState(() {
+                                _searchQuery = '';
+                                _searchController.clear();
+                                _displayLimit = _pageSize;
+                              });
+                              if (_scrollController.hasClients) {
+                                _scrollController.jumpTo(0);
+                              }
+                            },
+                            child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
+                          ),
+                      ],
+                    ),
+                  )
+                : TvFocusableCard(
+                    focusNode: _searchCardFocusNode,
+                    onTap: () {
+                      setState(() => _isSearchActive = true);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _searchTextFieldFocusNode.requestFocus();
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      height: 38,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1C1C1C),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFF2E2E2E)),
                       ),
-                      onChanged: (val) {
-                        setState(() {
-                          _searchQuery = val.trim().toLowerCase();
-                          _displayLimit = _pageSize;
-                        });
-                        if (_scrollController.hasClients) {
-                          _scrollController.jumpTo(0);
-                        }
-                      },
+                      child: Row(
+                        children: [
+                          const Icon(Icons.search_rounded, color: Colors.white54, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _searchQuery.isEmpty ? 'Tìm kiếm phim trong kênh này...' : _searchController.text,
+                              style: TextStyle(
+                                color: _searchQuery.isEmpty ? Colors.white38 : Colors.white,
+                                fontSize: 12,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (_searchQuery.isNotEmpty)
+                            GestureDetector(
+                              onTap: () {
+                                setState(() {
+                                  _searchQuery = '';
+                                  _searchController.clear();
+                                  _displayLimit = _pageSize;
+                                });
+                                if (_scrollController.hasClients) {
+                                  _scrollController.jumpTo(0);
+                                }
+                              },
+                              child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                  if (_searchQuery.isNotEmpty)
-                    GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          _searchQuery = '';
-                          _searchController.clear();
-                          _displayLimit = _pageSize;
-                        });
-                        if (_scrollController.hasClients) {
-                          _scrollController.jumpTo(0);
-                        }
-                      },
-                      child: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
-                    ),
-                ],
-              ),
-            ),
           ),
 
           const SizedBox(width: 10),
 
-          // Refresh Button
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded, color: Color(0xFF38BDF8), size: 20),
-            tooltip: 'Làm mới',
-            onPressed: () {
+          // Refresh Button (TV-focusable)
+          TvFocusableCard(
+            onTap: () {
               if (_selectedSource != null) {
                 _loadVideos(_selectedSource!.channelId, forceRefresh: true);
               } else {
                 _loadSources(forceRefresh: true);
               }
             },
+            borderRadius: BorderRadius.circular(8),
+            child: const Padding(
+              padding: EdgeInsets.all(8),
+              child: Icon(Icons.refresh_rounded, color: Color(0xFF38BDF8), size: 20),
+            ),
           ),
         ],
       ),
@@ -658,6 +759,8 @@ class TelegramScreenState extends State<TelegramScreen> {
                             imageUrl: posterUrl,
                             memCacheWidth: 320,
                             memCacheHeight: 190,
+                            fadeInDuration: Duration.zero,
+                            fadeOutDuration: Duration.zero,
                             fit: BoxFit.cover,
                             errorWidget: (_, __, ___) => const Center(
                               child: Icon(Icons.play_circle_fill_rounded, color: Color(0xFF38BDF8), size: 38),

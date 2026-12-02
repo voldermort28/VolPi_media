@@ -1,9 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'watch_history_service.dart';
 import 'favorites_service.dart';
+
+dynamic _decodeSyncJsonIsolate(Uint8List bytes) {
+  return jsonDecode(utf8.decode(bytes));
+}
 
 class SyncService with WidgetsBindingObserver {
   static final SyncService _lifecycleObserver = SyncService._();
@@ -15,12 +21,21 @@ class SyncService with WidgetsBindingObserver {
   static String? _configuredBaseUrl;
   static bool _listenersAttached = false;
   static bool _isAppForeground = true;
+  static DateTime? _lastPullAt;
   static Future<void> _syncMutex = Future.value();
-  static final http.Client _sharedClient = http.Client();
+  static http.Client? _injectedClient;
+  static http.Client? _fallbackClient;
 
-  /// Khởi tạo và thiết lập tự động đồng bộ 2 chiều (tự tạm dừng khi app ẩn nền)
-  static void init(String baseUrl) {
+  static http.Client _resolveClient(http.Client? explicit) {
+    return explicit ?? _injectedClient ?? (_fallbackClient ??= http.Client());
+  }
+
+  /// Khởi tạo và thiết lập tự động đồng bộ 2 chiều (dùng chung HTTP client với ApiService, tự tạm dừng khi app ẩn nền)
+  static void init(String baseUrl, {http.Client? client}) {
     _configuredBaseUrl = baseUrl;
+    if (client != null) {
+      _injectedClient = client;
+    }
     if (!_listenersAttached) {
       _listenersAttached = true;
       WidgetsBinding.instance.addObserver(_lifecycleObserver);
@@ -54,11 +69,12 @@ class SyncService with WidgetsBindingObserver {
       _isAppForeground = true;
       _startPeriodicPull();
       if (_configuredBaseUrl != null) {
-        pullFromServer(_configuredBaseUrl);
+        final shouldPull = _lastPullAt == null || DateTime.now().difference(_lastPullAt!).inSeconds >= 30;
+        if (shouldPull) {
+          pullFromServer(_configuredBaseUrl);
+        }
       }
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.detached) {
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       _isAppForeground = false;
       _periodicPullTimer?.cancel();
       WatchHistoryService.instance.flush();
@@ -107,40 +123,54 @@ class SyncService with WidgetsBindingObserver {
     });
   }
 
+  static Future<dynamic> _decodeBytes(Uint8List bytes) async {
+    if (bytes.length > 32768) {
+      return compute(_decodeSyncJsonIsolate, bytes);
+    }
+    return jsonDecode(utf8.decode(bytes));
+  }
+
+  static void _applySyncData(Map data, int syncStartedAtMs) {
+    if (data['deletedFavoriteIds'] is List) {
+      FavoritesService.instance.removeLocalOnlyBatch(
+        (data['deletedFavoriteIds'] as List).where((e) => e != null).map((e) => e.toString()),
+        syncStartedAtMs: syncStartedAtMs,
+      );
+    }
+    if (data['deletedHistoryIds'] is List) {
+      WatchHistoryService.instance.removeLocalOnlyBatch(
+        (data['deletedHistoryIds'] as List).where((e) => e != null).map((e) => e.toString()),
+        syncStartedAtMs: syncStartedAtMs,
+      );
+    }
+    if (data['history'] is List) {
+      WatchHistoryService.instance.importFromSync(
+        List<Map<String, dynamic>>.from(
+          (data['history'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
+        ),
+      );
+    }
+    if (data['favorites'] is List) {
+      FavoritesService.instance.importFromSync(
+        List<Map<String, dynamic>>.from(
+          (data['favorites'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
+        ),
+      );
+    }
+  }
+
   static Future<void> _pullInternal(String targetUrl, {http.Client? client}) async {
-    final httpClient = client ?? _sharedClient;
+    final httpClient = _resolveClient(client);
+    final int startedAtMs = DateTime.now().millisecondsSinceEpoch;
     try {
-      final url = Uri.parse('$targetUrl/api/user/sync?key=$_syncKey&_t=${DateTime.now().millisecondsSinceEpoch}');
+      final url = Uri.parse('$targetUrl/api/user/sync?key=$_syncKey&_t=$startedAtMs');
       final res = await httpClient.get(url).timeout(const Duration(seconds: 8));
 
       if (res.statusCode == 200) {
-        final body = jsonDecode(utf8.decode(res.bodyBytes));
+        _lastPullAt = DateTime.now();
+        final body = await _decodeBytes(res.bodyBytes);
         if (body is Map && body['success'] == true && body['data'] is Map) {
-          final data = body['data'];
-          if (data['deletedFavoriteIds'] is List) {
-            for (final id in data['deletedFavoriteIds']) {
-              FavoritesService.instance.removeLocalOnly(id.toString());
-            }
-          }
-          if (data['deletedHistoryIds'] is List) {
-            for (final id in data['deletedHistoryIds']) {
-              WatchHistoryService.instance.removeLocalOnly(id.toString());
-            }
-          }
-          if (data['history'] is List) {
-            WatchHistoryService.instance.importFromSync(
-              List<Map<String, dynamic>>.from(
-                (data['history'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
-              ),
-            );
-          }
-          if (data['favorites'] is List) {
-            FavoritesService.instance.importFromSync(
-              List<Map<String, dynamic>>.from(
-                (data['favorites'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
-              ),
-            );
-          }
+          _applySyncData(body['data'] as Map, startedAtMs);
         }
       }
     } catch (e) {
@@ -149,7 +179,8 @@ class SyncService with WidgetsBindingObserver {
   }
 
   static Future<void> _pushInternal(String targetUrl, {http.Client? client}) async {
-    final httpClient = client ?? _sharedClient;
+    final httpClient = _resolveClient(client);
+    final int startedAtMs = DateTime.now().millisecondsSinceEpoch;
     try {
       // Loại bỏ hoàn toàn mục riêng tư (category: 'secret') khỏi luồng đồng bộ công khai
       final historyPayload = WatchHistoryService.instance.exportForSync(excludeCategory: 'secret');
@@ -175,37 +206,14 @@ class SyncService with WidgetsBindingObserver {
           .timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 200) {
+        _lastPullAt = DateTime.now();
         // Chỉ xóa đúng snapshot các ID đã được gửi thành công lên server
         WatchHistoryService.instance.removePendingDeletions(sentDeletedHistoryIds);
         FavoritesService.instance.removePendingDeletions(sentDeletedFavIds);
 
-        final resBody = jsonDecode(utf8.decode(res.bodyBytes));
+        final resBody = await _decodeBytes(res.bodyBytes);
         if (resBody is Map && resBody['success'] == true && resBody['data'] is Map) {
-          final merged = resBody['data'];
-          if (merged['deletedFavoriteIds'] is List) {
-            for (final id in merged['deletedFavoriteIds']) {
-              FavoritesService.instance.removeLocalOnly(id.toString());
-            }
-          }
-          if (merged['deletedHistoryIds'] is List) {
-            for (final id in merged['deletedHistoryIds']) {
-              WatchHistoryService.instance.removeLocalOnly(id.toString());
-            }
-          }
-          if (merged['history'] is List) {
-            WatchHistoryService.instance.importFromSync(
-              List<Map<String, dynamic>>.from(
-                (merged['history'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
-              ),
-            );
-          }
-          if (merged['favorites'] is List) {
-            FavoritesService.instance.importFromSync(
-              List<Map<String, dynamic>>.from(
-                (merged['favorites'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
-              ),
-            );
-          }
+          _applySyncData(resBody['data'] as Map, startedAtMs);
         }
       }
     } catch (e) {

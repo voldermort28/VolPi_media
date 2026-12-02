@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'api/api_service.dart';
 import 'layout/adaptive_layout.dart';
+import 'layout/netflix_layout.dart';
 
 import 'services/favorites_service.dart';
+import 'services/gdrive_cache_manager.dart';
 import 'services/player_settings_service.dart';
 import 'services/update_service.dart';
 import 'services/watch_history_service.dart';
@@ -17,7 +19,10 @@ class _MemoryPressureObserver with WidgetsBindingObserver {
   void didHaveMemoryPressure() {
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
-    debugPrint('[MemoryGuard] Evicted imageCache on OS memory pressure');
+    GDriveCacheManager().clearMemoryOnly();
+    ApiService.clearGlobalMemoryCaches();
+    NetflixLayout.memoryPressureNotifier.value++;
+    debugPrint('[MemoryGuard] Evicted imageCache, RAM caches & inactive tabs on OS memory pressure');
   }
 }
 

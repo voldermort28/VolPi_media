@@ -31,7 +31,7 @@ class FavoriteItem {
       title: json['title']?.toString() ?? '',
       poster: json['poster']?.toString() ?? '',
       category: json['category']?.toString() ?? 'anime',
-      createdAt: json['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+      createdAt: json['createdAt']?.toString() ?? DateTime.now().toUtc().toIso8601String(),
     );
   }
 }

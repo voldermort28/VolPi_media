@@ -6,7 +6,6 @@ import '../models/favorite_item_model.dart';
 import '../models/match_model.dart';
 import '../models/watch_history_model.dart';
 import '../services/favorites_service.dart';
-import '../services/sync_service.dart';
 import '../services/watch_history_service.dart';
 import '../widgets/loading_dialog_helper.dart';
 import '../widgets/resume_playback_dialog.dart';
@@ -32,30 +31,36 @@ class AnimeDetailScreen extends StatefulWidget {
 }
 
 class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
+  static final RegExp _prefixAnimeRe = RegExp(r'^anime:');
+  static final RegExp _epSuffixRe = RegExp(r':ep:\d+.*$');
+  static final RegExp _seasonEpSuffixRe = RegExp(r':\d+:\d+$');
+
   AnimeModel? _detailedAnime;
   bool _isLoading = true;
   String _selectedVariant = 'DUB'; // 'DUB' for Thuyết Minh, 'SUB' for Phụ Đề
+  final FocusNode _firstEpisodeFocusNode = FocusNode();
+  bool _hasAutoFocusedEpisode = false;
+
+  String get _cleanId {
+    final raw = (_detailedAnime ?? widget.anime).id.trim();
+    return raw.replaceAll(_prefixAnimeRe, '').replaceAll(_epSuffixRe, '').replaceAll(_seasonEpSuffixRe, '');
+  }
 
   @override
   void initState() {
     super.initState();
-    WatchHistoryService.instance.changeNotifier.addListener(_onHistoryChanged);
     _loadDetails();
   }
 
   @override
   void dispose() {
-    WatchHistoryService.instance.changeNotifier.removeListener(_onHistoryChanged);
+    _firstEpisodeFocusNode.dispose();
     super.dispose();
-  }
-
-  void _onHistoryChanged() {
-    if (mounted) setState(() {});
   }
 
   Future<void> _playSingleMovie() async {
     final anime = _detailedAnime ?? widget.anime;
-    final cleanId = anime.id.replaceAll(RegExp(r'^anime:'), '');
+    final cleanId = _cleanId;
     final streams = await LoadingDialogHelper.runWithLoading(
       context,
       () => widget.apiService.getAnimeEpisodeStreams(cleanId, 1, 1, type: anime.type),
@@ -68,7 +73,7 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
       return;
     }
     final selected = streams.first;
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => VideoPlayerScreen(
           streamUrl: selected.url,
@@ -85,16 +90,25 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
         ),
       ),
     );
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadDetails() async {
-    final cleanId = widget.anime.id.replaceAll(RegExp(r'^anime:'), '').replaceAll(RegExp(r':ep:\d+.*$'), '').replaceAll(RegExp(r':\d+:\d+$'), '');
+    final cleanId = _cleanId;
     final res = await widget.apiService.getAnimeDetails(cleanId, type: widget.anime.type);
     if (mounted) {
       setState(() {
         _detailedAnime = res ?? widget.anime;
         _isLoading = false;
       });
+      if (!_hasAutoFocusedEpisode && ((_detailedAnime?.episodes.isNotEmpty ?? false))) {
+        _hasAutoFocusedEpisode = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _firstEpisodeFocusNode.canRequestFocus) {
+            _firstEpisodeFocusNode.requestFocus();
+          }
+        });
+      }
     }
   }
 
@@ -105,8 +119,9 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
 
     final ep = episodes[index];
     final targetContext = replaceContext ?? context;
+    final cleanId = _cleanId;
 
-    final historyId = 'anime:${widget.anime.id}:ep:${ep.episode}';
+    final historyId = 'anime:$cleanId:ep:${ep.episode}';
     final saved = WatchHistoryService.instance.getProgress(historyId);
 
     Duration? startPosition;
@@ -139,10 +154,10 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
     final streams = await LoadingDialogHelper.runWithLoading(
       targetContext,
       () => widget.apiService.getAnimeEpisodeStreams(
-        widget.anime.id,
+        cleanId,
         ep.season,
         ep.episode,
-        type: widget.anime.type,
+        type: anime.type,
       ),
       indicatorColor: const Color(0xFF38BDF8),
     );
@@ -150,7 +165,7 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
     if (!mounted || !targetContext.mounted || streams == null) return;
 
     if (streams.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      ScaffoldMessenger.of(targetContext).showSnackBar(
         const SnackBar(content: Text('Không tìm thấy link phát cho tập này.'), backgroundColor: Colors.amber),
       );
       return;
@@ -176,8 +191,8 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
     final playerRoute = MaterialPageRoute(
       builder: (playerCtx) => VideoPlayerScreen(
         streamUrl: selectedStream.url,
-        title: '${widget.anime.name} ($variantLabel)',
-        subtitle: 'Tập ${ep.episode}: ${ep.title}',
+        title: anime.name,
+        subtitle: 'Tập ${ep.episode} ($variantLabel): ${ep.title}',
         headers: selectedStream.headers,
         availableChannels: streams,
         isLive: false,
@@ -204,7 +219,8 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
         Navigator.of(replaceContext).pushReplacement(playerRoute);
       }
     } else if (mounted) {
-      Navigator.of(context).push(playerRoute);
+      await Navigator.of(context).push(playerRoute);
+      if (mounted) setState(() {});
     }
   }
 
@@ -213,7 +229,7 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
     final anime = _detailedAnime ?? widget.anime;
     final episodes = anime.episodes;
 
-    final bool isNarrow = MediaQuery.of(context).size.width < 600;
+    final bool isNarrow = MediaQuery.sizeOf(context).width < 600;
 
     return PopScope(
       canPop: false,
@@ -255,22 +271,21 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                   ValueListenableBuilder<int>(
                     valueListenable: FavoritesService.instance.changeNotifier,
                     builder: (context, _, __) {
-                      final favId = 'anime:${widget.anime.id}';
+                      final favId = 'anime:$_cleanId';
                       final isFav = FavoritesService.instance.isFavorite(favId) ||
-                          FavoritesService.instance.isFavorite(widget.anime.id);
+                          FavoritesService.instance.isFavorite(_cleanId);
 
                       return TvFocusableCard(
                         onTap: () {
                           final nowFav = FavoritesService.instance.toggleFavorite(
                             FavoriteItem(
                               id: favId,
-                              title: widget.anime.name,
-                              poster: widget.anime.poster,
+                              title: anime.name,
+                              poster: anime.poster,
                               category: 'anime',
-                              createdAt: DateTime.now().toIso8601String(),
+                              createdAt: DateTime.now().toUtc().toIso8601String(),
                             ),
                           );
-                          SyncService.schedulePush(widget.apiService.baseUrl);
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
@@ -561,7 +576,10 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                           ValueListenableBuilder<int>(
                             valueListenable: WatchHistoryService.instance.changeNotifier,
                             builder: (context, _, __) {
-                              final latestProgress = WatchHistoryService.instance.getLatestProgressForMedia(widget.anime.id);
+                              if (ModalRoute.of(context)?.isCurrent != true) {
+                                return const SizedBox.shrink();
+                              }
+                              final latestProgress = WatchHistoryService.instance.getLatestProgressForMedia(_cleanId);
                               if (latestProgress == null || !latestProgress.isInProgress || episodes.isEmpty) {
                                 return const SizedBox.shrink();
                               }
@@ -681,10 +699,10 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                                         itemCount: episodes.length,
                                           itemBuilder: (context, idx) {
                                             final ep = episodes[idx];
-                                            final epHistoryId = 'anime:${anime.id}:ep:${ep.episode}';
+                                            final epHistoryId = 'anime:$_cleanId:ep:${ep.episode}';
                                             final epSaved = WatchHistoryService.instance.getProgress(epHistoryId);
                                             return TvFocusableCard(
-                                              autoFocus: idx == 0,
+                                              focusNode: idx == 0 ? _firstEpisodeFocusNode : null,
                                               onTap: () => _playEpisodeAtIndex(idx),
                                             borderRadius: BorderRadius.circular(isNarrow ? 8 : 10),
                                             child: Container(

@@ -183,6 +183,7 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
   int _currentPage = 1;
   bool _isSearching = false;
   String? _searchQuery;
+  bool _dirtySecretData = false;
 
   @override
   void initState() {
@@ -191,12 +192,12 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
     _loadSecretData();
     FavoritesService.instance.changeNotifier.addListener(_onSecretDataChanged);
     WatchHistoryService.instance.changeNotifier.addListener(_onSecretDataChanged);
-    SyncService.syncFull(widget.apiService.baseUrl);
     _loadMovies();
   }
 
   void _loadSecretData() {
     if (!mounted) return;
+    _dirtySecretData = false;
     setState(() {
       _secretFavorites = FavoritesService.instance.getFavorites(category: 'secret');
       _secretHistory = WatchHistoryService.instance.getHistory(category: 'secret');
@@ -204,7 +205,19 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
   }
 
   void _onSecretDataChanged() {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      _dirtySecretData = true;
+      return;
+    }
     _loadSecretData();
+  }
+
+  void _syncDirtySecretDataIfNeeded() {
+    if (mounted && _dirtySecretData) {
+      _loadSecretData();
+    }
   }
 
   @override
@@ -218,7 +231,7 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
     _searchController.dispose();
     _searchFocusNode.dispose();
     _movies.clear();
-    GDriveCacheManager().clear();
+    GDriveCacheManager().clear(null, true);
     widget.onExit();
     super.dispose();
   }
@@ -255,58 +268,62 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
     });
 
     List<MovieModel> results = [];
-    if (targetSource == 0) {
-      // VLFilm
-      results = await widget.apiService.getVlxxCatalog(
-        searchQuery: search,
-        skip: 0,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 1) {
-      // Viet69
-      results = await widget.apiService.getViet69Catalog(
-        searchQuery: search,
-        skip: 0,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 2) {
-      // xNhau
-      results = await widget.apiService.getXnhauCatalog(
-        searchQuery: search,
-        skip: 0,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 3) {
-      // QMH
-      results = await widget.apiService.getQmhCatalog(
-        searchQuery: search,
-        skip: 0,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 4) {
-      // HeoAV
-      results = await widget.apiService.getHeoavCatalog(
-        searchQuery: search,
-        skip: 0,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 5) {
-      // Phe69
-      results = await widget.apiService.getPhe69Catalog(
-        searchQuery: search,
-        skip: 0,
-        genre: targetGenre,
-      );
-    }
-
-    if (mounted && reqId == _loadRequestId) {
-      setState(() {
-        _movies = results;
-        _isLoading = false;
-        if (results.isEmpty) {
-          _hasMore = false;
-        }
-      });
+    try {
+      if (targetSource == 0) {
+        // VLFilm
+        results = await widget.apiService.getVlxxCatalog(
+          searchQuery: search,
+          skip: 0,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 1) {
+        // Viet69
+        results = await widget.apiService.getViet69Catalog(
+          searchQuery: search,
+          skip: 0,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 2) {
+        // xNhau
+        results = await widget.apiService.getXnhauCatalog(
+          searchQuery: search,
+          skip: 0,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 3) {
+        // QMH
+        results = await widget.apiService.getQmhCatalog(
+          searchQuery: search,
+          skip: 0,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 4) {
+        // HeoAV
+        results = await widget.apiService.getHeoavCatalog(
+          searchQuery: search,
+          skip: 0,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 5) {
+        // Phe69
+        results = await widget.apiService.getPhe69Catalog(
+          searchQuery: search,
+          skip: 0,
+          genre: targetGenre,
+        );
+      }
+    } catch (_) {
+      results = [];
+    } finally {
+      if (mounted && reqId == _loadRequestId) {
+        setState(() {
+          _movies = results;
+          _isLoading = false;
+          if (results.isEmpty) {
+            _hasMore = false;
+          }
+        });
+      }
     }
   }
 
@@ -329,64 +346,69 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
     final currentSkip = (nextPage - 1) * pageSize;
     List<MovieModel> nextResults = [];
 
-    if (targetSource == 0) {
-      nextResults = await widget.apiService.getVlxxCatalog(
-        searchQuery: targetSearch,
-        skip: currentSkip,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 1) {
-      nextResults = await widget.apiService.getViet69Catalog(
-        searchQuery: targetSearch,
-        skip: currentSkip,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 2) {
-      nextResults = await widget.apiService.getXnhauCatalog(
-        searchQuery: targetSearch,
-        skip: currentSkip,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 3) {
-      nextResults = await widget.apiService.getQmhCatalog(
-        searchQuery: targetSearch,
-        skip: currentSkip,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 4) {
-      nextResults = await widget.apiService.getHeoavCatalog(
-        searchQuery: targetSearch,
-        skip: currentSkip,
-        genre: targetGenre,
-      );
-    } else if (targetSource == 5) {
-      nextResults = await widget.apiService.getPhe69Catalog(
-        searchQuery: targetSearch,
-        skip: currentSkip,
-        genre: targetGenre,
-      );
-    }
-
-    if (mounted && reqId == _loadRequestId) {
-      setState(() {
-        _isLoadingMore = false;
-        if (nextResults.isEmpty) {
-          _hasMore = false;
-        } else {
-          final existingIds = _movies.map((m) => m.id).toSet();
-          final uniqueNew = nextResults.where((m) => !existingIds.contains(m.id)).toList();
-          if (uniqueNew.isEmpty) {
-            // Hết trang mới (server lặp lại trang cuối) -> ngưng loop
+    try {
+      if (targetSource == 0) {
+        nextResults = await widget.apiService.getVlxxCatalog(
+          searchQuery: targetSearch,
+          skip: currentSkip,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 1) {
+        nextResults = await widget.apiService.getViet69Catalog(
+          searchQuery: targetSearch,
+          skip: currentSkip,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 2) {
+        nextResults = await widget.apiService.getXnhauCatalog(
+          searchQuery: targetSearch,
+          skip: currentSkip,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 3) {
+        nextResults = await widget.apiService.getQmhCatalog(
+          searchQuery: targetSearch,
+          skip: currentSkip,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 4) {
+        nextResults = await widget.apiService.getHeoavCatalog(
+          searchQuery: targetSearch,
+          skip: currentSkip,
+          genre: targetGenre,
+        );
+      } else if (targetSource == 5) {
+        nextResults = await widget.apiService.getPhe69Catalog(
+          searchQuery: targetSearch,
+          skip: currentSkip,
+          genre: targetGenre,
+        );
+      }
+    } catch (_) {
+      nextResults = [];
+    } finally {
+      if (mounted && reqId == _loadRequestId) {
+        setState(() {
+          _isLoadingMore = false;
+          if (nextResults.isEmpty) {
             _hasMore = false;
           } else {
-            _currentPage = nextPage;
-            _movies.addAll(uniqueNew);
-            if (_movies.length > 300) {
-              _movies.removeRange(0, _movies.length - 300);
+            final existingIds = _movies.map((m) => m.id).toSet();
+            final uniqueNew = nextResults.where((m) => !existingIds.contains(m.id)).toList();
+            if (uniqueNew.isEmpty) {
+              // Hết trang mới (server lặp lại trang cuối) -> ngưng loop
+              _hasMore = false;
+            } else {
+              _currentPage = nextPage;
+              _movies.addAll(uniqueNew);
+              // Chặn mềm ở 360 phim thay vì xóa đầu danh sách (tránh lệch chỉ mục Next/Prev đang phát)
+              if (_movies.length >= 360) {
+                _hasMore = false;
+              }
             }
           }
-        }
-      });
+        });
+      }
     }
   }
 
@@ -453,7 +475,7 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
         positionMs: posMs,
         durationMs: saved?.durationMs ?? 0,
         category: 'secret',
-        updatedAt: DateTime.now().toIso8601String(),
+        updatedAt: DateTime.now().toUtc().toIso8601String(),
       );
       final choice = await ResumePlaybackDialog.show(context, fakeItem, hasNextEpisode: false);
       if (choice == null || !mounted) return;
@@ -520,7 +542,7 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
     }
 
     if (!mounted) return;
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => VideoPlayerScreen(
           streamUrl: servers.first.url,
@@ -536,6 +558,7 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
         ),
       ),
     );
+    _syncDirtySecretDataIfNeeded();
   }
 
   void _openSecretItemMenu({
@@ -567,7 +590,7 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
           title: title,
           poster: poster,
           category: 'secret',
-          createdAt: DateTime.now().toIso8601String(),
+          createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
       );
       SyncService.schedulePush(widget.apiService.baseUrl);
@@ -671,14 +694,18 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
                         ? widget.apiService.getViet69Streams(movie.rawId)
                         : widget.apiService.getVlxxStreams(movie.rawId)))));
 
+    final targetContext = (replaceContext != null && replaceContext.mounted) ? replaceContext : context;
     if (servers.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Không tìm thấy link phát cho phim này.')),
-      );
+      if (targetContext.mounted) {
+        ScaffoldMessenger.of(targetContext).showSnackBar(
+          const SnackBar(content: Text('Không tìm thấy link phát cho phim này.')),
+        );
+      }
       return;
     }
 
     final initialServer = servers.first;
+    final String movieId = movie.id;
 
     // Auto-prefetch more movies if nearing the end
     if (index >= _movies.length - 3 && _hasMore && !_isLoadingMore) {
@@ -698,10 +725,22 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
         mediaCategory: 'secret',
         mediaPoster: movie.poster,
         onNext: index + 1 < _movies.length
-            ? () => _playMovieAtIndex(index + 1, replaceContext: playerCtx)
+            ? () {
+                final curIdx = _movies.indexWhere((m) => m.id == movieId);
+                final nextIdx = curIdx >= 0 ? curIdx + 1 : index + 1;
+                if (nextIdx < _movies.length) {
+                  _playMovieAtIndex(nextIdx, replaceContext: playerCtx);
+                }
+              }
             : null,
         onPrevious: index > 0
-            ? () => _playMovieAtIndex(index - 1, replaceContext: playerCtx)
+            ? () {
+                final curIdx = _movies.indexWhere((m) => m.id == movieId);
+                final prevIdx = curIdx >= 0 ? curIdx - 1 : index - 1;
+                if (prevIdx >= 0) {
+                  _playMovieAtIndex(prevIdx, replaceContext: playerCtx);
+                }
+              }
             : null,
       ),
     );
@@ -711,7 +750,8 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
         Navigator.of(replaceContext).pushReplacement(playerRoute);
       }
     } else if (mounted) {
-      Navigator.of(context).push(playerRoute);
+      await Navigator.of(context).push(playerRoute);
+      _syncDirtySecretDataIfNeeded();
     }
   }
 
@@ -733,8 +773,9 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
                                 ? const Color(0xFFEC4899)
                                 : (_selectedSourceIndex == 1 ? const Color(0xFFEA580C) : const Color(0xFFF43F5E))))))));
 
-    final double screenWidth = MediaQuery.of(context).size.width;
-    final bool isMobile = screenWidth < 900;
+    final double screenWidth = MediaQuery.sizeOf(context).width;
+    final bool isMobile = screenWidth < 680;
+    final bool isLowMemAndroid = !kIsWeb && Platform.isAndroid;
 
     return PopScope(
       canPop: false,
@@ -1460,10 +1501,10 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
                               ),
                   ),
 
-                  // 1: Google Drive (tab 6 - lazy mounted on first visit)
+                  // 1: Google Drive (tab 6 - giải phóng RAM trên Android TV khi không active)
                   ExcludeFocus(
                     excluding: _contentStackIndex != 1,
-                    child: _loadedSecretTabs.contains(6)
+                    child: (isLowMemAndroid ? _contentStackIndex == 1 : _loadedSecretTabs.contains(6))
                         ? GDriveScreen(
                             key: _gdriveKey,
                             apiService: widget.apiService,
@@ -1473,10 +1514,10 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
                         : const SizedBox.shrink(),
                   ),
 
-                  // 2: Telegram Phim (tab 7 - lazy mounted on first visit)
+                  // 2: Telegram Phim (tab 7 - giải phóng RAM trên Android TV khi không active)
                   ExcludeFocus(
                     excluding: _contentStackIndex != 2,
-                    child: _loadedSecretTabs.contains(7)
+                    child: (isLowMemAndroid ? _contentStackIndex == 2 : _loadedSecretTabs.contains(7))
                         ? TelegramScreen(
                             key: _telegramKey,
                             apiService: widget.apiService,
@@ -2049,7 +2090,7 @@ class _SecretMovieScreenState extends State<SecretMovieScreen> {
           title: movie.title,
           poster: movie.poster,
           category: 'secret',
-          createdAt: DateTime.now().toIso8601String(),
+          createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
       );
       SyncService.schedulePush(widget.apiService.baseUrl);

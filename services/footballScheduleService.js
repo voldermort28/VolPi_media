@@ -338,9 +338,9 @@ async function fetchEspnCalendarNextRound(leagueKey, cfg) {
 /**
  * Fetch next UEFA Champions League matchday (scans Tue/Wed/Thu upcoming dates & caches 6 hours).
  */
-async function fetchUclNextRound() {
+async function fetchUclNextRound(forceRefresh = false) {
   const now = Date.now();
-  if (uclRoundCache.data.length > 0 && now - uclRoundCache.fetchedAt < 6 * 60 * 60 * 1000) {
+  if (!forceRefresh && uclRoundCache.data.length > 0 && now - uclRoundCache.fetchedAt < 6 * 60 * 60 * 1000) {
     const stillUpcoming = uclRoundCache.data.filter((m) => m.matchTimestamp > now);
     if (stillUpcoming.length > 0) return stillUpcoming;
   }
@@ -524,7 +524,7 @@ async function fetchVietnamNextRound() {
         isVietnam: true,
         isFamous: true,
         isMajorLeague: true,
-        isScheduleOnly: false, // Xoilac slug -> can open directly when stream opens
+        isScheduleOnly: (ts - now) > 2 * 60 * 60 * 1000, // Far-future next-round fixtures show schedule toast; imminent matches open stream
         roundLabel: "Vòng tiếp theo",
         source: "xoilac",
       });
@@ -555,14 +555,15 @@ function buildMatchDedupKey(homeTeam, awayTeam, ts) {
 /**
  * Fetch matches finished within the last `hours` (default 10 hours) from Xoilac + ESPN (Vietnam GMT+7).
  */
-async function fetchRecentFinished(hours = 10) {
+async function fetchRecentFinished(hours = 10, forceRefresh = false) {
   const now = Date.now();
   const windowMs = hours * 60 * 60 * 1000;
 
-  if (finishedCache.data.length > 0 && now - finishedCache.fetchedAt < 5 * 60 * 1000) {
+  if (!forceRefresh && finishedCache.data.length > 0 && now - finishedCache.fetchedAt < 5 * 60 * 1000) {
     return finishedCache.data.filter((m) => {
       const finishedAt = (m.matchTimestamp || 0) + MATCH_DURATION_MS;
-      return finishedAt > 0 && now - finishedAt >= 0 && now - finishedAt <= windowMs;
+      const sinceFinished = now - finishedAt;
+      return finishedAt > 0 && sinceFinished >= -30 * 60 * 1000 && sinceFinished <= windowMs;
     });
   }
 
@@ -667,7 +668,7 @@ async function getHomeSchedules({ forceRefresh = false } = {}) {
           const [muUpcoming, epl, c1, laliga, seriea, bundesliga, vietnam] = await Promise.all([
             fetchMuUpcoming(10),
             fetchEspnCalendarNextRound("epl", ESPN_LEAGUES.epl),
-            fetchUclNextRound(),
+            fetchUclNextRound(forceRefresh),
             fetchEspnCalendarNextRound("laliga", ESPN_LEAGUES.laliga),
             fetchEspnCalendarNextRound("seriea", ESPN_LEAGUES.seriea),
             fetchEspnCalendarNextRound("bundesliga", ESPN_LEAGUES.bundesliga),
@@ -685,7 +686,18 @@ async function getHomeSchedules({ forceRefresh = false } = {}) {
               bundesliga,
             },
           };
-          scheduleCache = { data: built, fetchedAt: Date.now() };
+          const hasAnySchedule =
+            muUpcoming.length > 0 ||
+            epl.length > 0 ||
+            c1.length > 0 ||
+            laliga.length > 0 ||
+            seriea.length > 0 ||
+            bundesliga.length > 0 ||
+            vietnam.length > 0;
+          // Don't poison 30m cache if upstream ESPN/Xoilac had a transient all-empty outage
+          if (hasAnySchedule) {
+            scheduleCache = { data: built, fetchedAt: Date.now() };
+          }
           return built;
         } finally {
           inFlightSchedulePromise = null;
@@ -695,7 +707,7 @@ async function getHomeSchedules({ forceRefresh = false } = {}) {
     upcomingData = await inFlightSchedulePromise;
   }
 
-  const recentFinished = await fetchRecentFinished(10);
+  const recentFinished = await fetchRecentFinished(10, forceRefresh);
 
   return {
     timezone: "Asia/Ho_Chi_Minh",

@@ -19,13 +19,13 @@ class TelegramSourceModel {
 
   factory TelegramSourceModel.fromJson(Map<String, dynamic> json) {
     return TelegramSourceModel(
-      id: json['id'] as String? ?? '',
-      name: json['name'] as String? ?? 'Kênh Telegram',
-      channelId: json['channelId'] as String? ?? '',
-      url: json['url'] as String? ?? '',
-      enabled: json['enabled'] as bool? ?? true,
-      count: (json['count'] as num?)?.toInt() ?? 0,
-      createdAt: json['createdAt'] as String?,
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'Kênh Telegram',
+      channelId: json['channelId']?.toString() ?? '',
+      url: json['url']?.toString() ?? '',
+      enabled: json['enabled'] != false,
+      count: (json['count'] as num?)?.toInt() ?? int.tryParse(json['count']?.toString() ?? '0') ?? 0,
+      createdAt: json['createdAt']?.toString(),
     );
   }
 }
@@ -65,19 +65,19 @@ class TelegramVideoModel {
 
   factory TelegramVideoModel.fromJson(Map<String, dynamic> json) {
     return TelegramVideoModel(
-      id: (json['id'] as num?)?.toInt() ?? 0,
-      channelId: json['channelId'] as String? ?? '',
-      title: json['title'] as String? ?? 'Video',
-      fileName: json['fileName'] as String? ?? '',
-      caption: json['caption'] as String? ?? '',
+      id: (json['id'] as num?)?.toInt() ?? int.tryParse(json['id']?.toString() ?? '0') ?? 0,
+      channelId: json['channelId']?.toString() ?? '',
+      title: json['title']?.toString() ?? 'Video',
+      fileName: json['fileName']?.toString() ?? '',
+      caption: json['caption']?.toString() ?? '',
       size: (json['size'] as num?)?.toInt() ?? 0,
-      formattedSize: json['formattedSize'] as String? ?? '',
+      formattedSize: json['formattedSize']?.toString() ?? '',
       duration: (json['duration'] as num?)?.toInt() ?? 0,
-      formattedDuration: json['formattedDuration'] as String? ?? '',
+      formattedDuration: json['formattedDuration']?.toString() ?? '',
       width: (json['width'] as num?)?.toInt() ?? 0,
       height: (json['height'] as num?)?.toInt() ?? 0,
-      mimeType: json['mimeType'] as String? ?? 'video/mp4',
-      thumbnailUrl: json['thumbnailUrl'] as String?,
+      mimeType: json['mimeType']?.toString() ?? 'video/mp4',
+      thumbnailUrl: json['thumbnailUrl']?.toString(),
       date: (json['date'] as num?)?.toInt() ?? 0,
     );
   }
@@ -97,14 +97,16 @@ class TelegramChannelVideosResult {
   });
 
   factory TelegramChannelVideosResult.fromJson(Map<String, dynamic> json) {
-    final videoList = (json['videos'] as List?)
-            ?.map((e) => TelegramVideoModel.fromJson(e as Map<String, dynamic>))
-            .toList() ??
-        [];
+    final videoList = (json['videos'] is List)
+        ? (json['videos'] as List)
+            .whereType<Map>()
+            .map((e) => TelegramVideoModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : <TelegramVideoModel>[];
 
     return TelegramChannelVideosResult(
-      channelId: json['channelId'] as String? ?? '',
-      channelTitle: json['channelTitle'] as String? ?? '',
+      channelId: json['channelId']?.toString() ?? '',
+      channelTitle: json['channelTitle']?.toString() ?? '',
       videos: videoList,
       total: (json['total'] as num?)?.toInt() ?? videoList.length,
     );

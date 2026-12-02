@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../api/api_service.dart';
 import '../models/anime_model.dart';
@@ -38,6 +39,7 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
   List<MatchModel>? _cachedMatches;
   List<IptvChannelModel>? _cachedChannels;
   List<AnimeModel>? _cachedAnimes;
+  Future<void>? _preloadFuture;
   int _searchGen = 0;
 
   @override
@@ -46,7 +48,7 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _searchFocusNode.requestFocus();
     });
-    _preloadQuickData();
+    _preloadFuture = _preloadQuickData();
   }
 
   @override
@@ -55,6 +57,16 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
     _controller.dispose();
     _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  void _recordRecentQuery(String raw) {
+    final q = raw.trim();
+    if (q.isEmpty) return;
+    GlobalSearchScreen._recentQueries.removeWhere((e) => e.toLowerCase() == q.toLowerCase());
+    GlobalSearchScreen._recentQueries.insert(0, q);
+    if (GlobalSearchScreen._recentQueries.length > 6) {
+      GlobalSearchScreen._recentQueries.removeLast();
+    }
   }
 
   Future<void> _preloadQuickData() async {
@@ -69,7 +81,7 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
         widget.apiService.getAnimeCatalog('yumei-movies').catchError((_) => <AnimeModel>[]),
       ]);
       if (!mounted) return;
-      _cachedMatches = results[0] as List<MatchModel>;
+      _cachedMatches = (results[0] as List<MatchModel>).where((m) => !m.isEsports).toList();
       _cachedChannels = results[1] as List<IptvChannelModel>;
       final seen = <String>{};
       final allAnimes = <AnimeModel>[];
@@ -89,7 +101,8 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
     });
   }
 
-  Future<void> _executeSearch(String rawQuery) async {
+  Future<void> _executeSearch(String rawQuery, {bool recordHistory = false}) async {
+    _debounce?.cancel();
     final q = rawQuery.trim();
     final gen = ++_searchGen;
     if (q.isEmpty) {
@@ -105,6 +118,10 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
       return;
     }
 
+    if (recordHistory) {
+      _recordRecentQuery(q);
+    }
+
     if (mounted) {
       setState(() {
         _query = q;
@@ -112,20 +129,24 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
       });
     }
 
-    // Lưu lịch sử tìm gần đây (tối đa 6 từ khóa)
-    GlobalSearchScreen._recentQueries.removeWhere((e) => e.toLowerCase() == q.toLowerCase());
-    GlobalSearchScreen._recentQueries.insert(0, q);
-    if (GlobalSearchScreen._recentQueries.length > 6) {
-      GlobalSearchScreen._recentQueries.removeLast();
+    // Chờ preload hoàn tất nếu vẫn đang nạp (tránh race gõ nhanh 'Pokemon' bị thiếu 4 danh mục)
+    if (_preloadFuture != null &&
+        (_cachedMatches == null || _cachedChannels == null || _cachedAnimes == null)) {
+      try {
+        await _preloadFuture;
+      } catch (_) {}
+      if (!mounted || gen != _searchGen) return;
     }
 
     final lower = q.toLowerCase();
 
-    // 1. Lọc Bóng đá & IPTV tức thì từ cache (nếu chưa có thì tải)
+    // 1. Lọc Bóng đá & IPTV tức thì từ cache (nếu vẫn trống thì tải fallback)
     List<MatchModel> matches = _cachedMatches ?? [];
     if (matches.isEmpty) {
       try {
-        matches = await widget.apiService.getLiveMatches(source: 'xoilac');
+        matches = (await widget.apiService.getLiveMatches(source: 'xoilac'))
+            .where((m) => !m.isEsports)
+            .toList();
         _cachedMatches = matches;
       } catch (_) {}
     }
@@ -171,9 +192,23 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
   }
 
   Future<void> _openMatch(MatchModel match) async {
+    _recordRecentQuery(_query);
+    if (match.isFinishedMatch) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Trận đấu này đã kết thúc.'),
+          backgroundColor: Color(0xFF475569),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
     final streams = await LoadingDialogHelper.runWithLoading(
       context,
-      () => widget.apiService.getMatchStreams(match.id, source: 'xoilac'),
+      () => widget.apiService.getMatchStreams(
+        match.id,
+        source: match.source.isNotEmpty ? match.source : 'xoilac',
+      ),
     );
     if (!mounted || streams == null) return;
     if (streams.isEmpty) {
@@ -197,6 +232,7 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
   }
 
   void _openChannel(IptvChannelModel channel) {
+    _recordRecentQuery(_query);
     final primary = channel.toStreamChannel(baseUrl: widget.apiService.baseUrl);
     final streams = _iptvResults
         .map((c) => c.toStreamChannel(baseUrl: widget.apiService.baseUrl))
@@ -257,34 +293,51 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
                           const Icon(Icons.search_rounded, color: Color(0xFFE50914), size: 20),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: TextField(
-                              controller: _controller,
-                              focusNode: _searchFocusNode,
-                              style: const TextStyle(color: Colors.white, fontSize: 14),
-                              textInputAction: TextInputAction.search,
-                              decoration: const InputDecoration(
-                                hintText: 'Tìm đội bóng, Anime, Phim, Kênh VTV/K+...',
-                                hintStyle: TextStyle(color: Colors.white38, fontSize: 13),
-                                border: InputBorder.none,
-                                isDense: true,
+                            child: Focus(
+                              canRequestFocus: false,
+                              skipTraversal: true,
+                              onKeyEvent: (node, event) {
+                                if (event is KeyDownEvent &&
+                                    event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                                  FocusScope.of(context).focusInDirection(TraversalDirection.down);
+                                  return KeyEventResult.handled;
+                                }
+                                return KeyEventResult.ignored;
+                              },
+                              child: TextField(
+                                controller: _controller,
+                                focusNode: _searchFocusNode,
+                                style: const TextStyle(color: Colors.white, fontSize: 14),
+                                textInputAction: TextInputAction.search,
+                                decoration: const InputDecoration(
+                                  hintText: 'Tìm đội bóng, Anime, Phim, Kênh VTV/K+...',
+                                  hintStyle: TextStyle(color: Colors.white38, fontSize: 13),
+                                  border: InputBorder.none,
+                                  isDense: true,
+                                ),
+                                onChanged: _onQueryChanged,
+                                onSubmitted: (val) => _executeSearch(val, recordHistory: true),
                               ),
-                              onChanged: _onQueryChanged,
-                              onSubmitted: _executeSearch,
                             ),
                           ),
-                          if (_controller.text.isNotEmpty)
-                            TvFocusableCard(
-                              onTap: () {
-                                _controller.clear();
-                                _executeSearch('');
-                                _searchFocusNode.requestFocus();
-                              },
-                              borderRadius: BorderRadius.circular(14),
-                              child: const Padding(
-                                padding: EdgeInsets.all(4),
-                                child: Icon(Icons.close_rounded, color: Colors.white60, size: 18),
-                              ),
-                            ),
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _controller,
+                            builder: (context, value, _) {
+                              if (value.text.isEmpty) return const SizedBox.shrink();
+                              return TvFocusableCard(
+                                onTap: () {
+                                  _controller.clear();
+                                  _executeSearch('');
+                                  _searchFocusNode.requestFocus();
+                                },
+                                borderRadius: BorderRadius.circular(14),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(4),
+                                  child: Icon(Icons.close_rounded, color: Colors.white60, size: 18),
+                                ),
+                              );
+                            },
+                          ),
                         ],
                       ),
                     ),
@@ -339,9 +392,11 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
                                                 Text(
-                                                  '${m.league} • ${m.isLive ? "LIVE" : m.time}',
+                                                  '${m.league} • ${m.isOngoingNow ? m.liveMinuteLabel : (m.isFinishedMatch ? "Hết giờ" : (m.vietnamTimeLabel.isNotEmpty ? m.vietnamTimeLabel : m.time))}',
                                                   style: TextStyle(
-                                                    color: m.isLive ? const Color(0xFFE50914) : const Color(0xFF38BDF8),
+                                                    color: m.isOngoingNow
+                                                        ? const Color(0xFFE50914)
+                                                        : (m.isFinishedMatch ? Colors.white54 : const Color(0xFF38BDF8)),
                                                     fontSize: 10.5,
                                                     fontWeight: FontWeight.bold,
                                                   ),
@@ -408,6 +463,7 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
                                         height: 210,
                                         child: TvFocusableCard(
                                           onTap: () {
+                                            _recordRecentQuery(_query);
                                             Navigator.of(context).push(
                                               MaterialPageRoute(
                                                 builder: (_) => AnimeDetailScreen(
@@ -437,6 +493,8 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
                                                             width: double.infinity,
                                                             memCacheWidth: 160,
                                                             memCacheHeight: 240,
+                                                            fadeInDuration: Duration.zero,
+                                                            fadeOutDuration: Duration.zero,
                                                             errorWidget: (_, __, ___) => Container(color: const Color(0xFF262626)),
                                                           )
                                                         : Container(color: const Color(0xFF262626)),
@@ -498,8 +556,11 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
             children: quickTags.map((tag) {
               return TvFocusableCard(
                 onTap: () {
-                  _controller.text = tag;
-                  _executeSearch(tag);
+                  _controller.value = TextEditingValue(
+                    text: tag,
+                    selection: TextSelection.collapsed(offset: tag.length),
+                  );
+                  _executeSearch(tag, recordHistory: true);
                 },
                 borderRadius: BorderRadius.circular(20),
                 child: Container(

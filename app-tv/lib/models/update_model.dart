@@ -36,8 +36,9 @@ class UpdateInfo {
     String release = (json['html_url'] ?? 'https://stremio.laboon.vn/download').toString();
 
     // If GitHub release response, search in assets
-    if (json['assets'] != null && json['assets'] is List) {
-      for (var asset in json['assets']) {
+    if (json['assets'] is List) {
+      for (final asset in json['assets'] as List) {
+        if (asset is! Map) continue;
         final name = (asset['name'] ?? '').toString().toLowerCase();
         final url = (asset['browser_download_url'] ?? '').toString();
         if (name.endsWith('.apk') && (apk.isEmpty || name.contains('androidtv'))) {
@@ -72,8 +73,8 @@ class UpdateInfo {
     int currentBuild = 0,
   }) {
     if (remote.isEmpty) return false;
-    final cleanRemote = remote.replaceFirst(RegExp(r'^[vV]'), '').split('+')[0];
-    final cleanCurrent = current.replaceFirst(RegExp(r'^[vV]'), '').split('+')[0];
+    final cleanRemote = remote.replaceFirst(RegExp(r'^[vV]'), '').split('+')[0].split('-')[0];
+    final cleanCurrent = current.replaceFirst(RegExp(r'^[vV]'), '').split('+')[0].split('-')[0];
 
     final remoteParts = cleanRemote.split('.').map((e) => int.tryParse(e) ?? 0).toList();
     final currentParts = cleanCurrent.split('.').map((e) => int.tryParse(e) ?? 0).toList();

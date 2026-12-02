@@ -36,6 +36,7 @@ class FootballScreenState extends State<FootballScreen> {
   bool _isLoading = true;
   bool _isRefreshing = false;
   String? _errorMessage;
+  DateTime? _lastLoadedAt;
   final FocusNode _firstMatchFocusNode = FocusNode();
   FocusNode get firstMatchFocusNode => _firstMatchFocusNode;
 
@@ -147,14 +148,16 @@ class FootballScreenState extends State<FootballScreen> {
   @override
   void initState() {
     super.initState();
-    _loadMatches(forceRefresh: true);
+    _loadMatches(forceRefresh: false);
   }
 
   @override
   void didUpdateWidget(covariant FootballScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isActive && !oldWidget.isActive) {
-      _loadMatches(forceRefresh: true);
+      if (_lastLoadedAt == null || DateTime.now().difference(_lastLoadedAt!).inSeconds >= 60) {
+        _loadMatches(forceRefresh: false);
+      }
     }
   }
 
@@ -231,6 +234,7 @@ class FootballScreenState extends State<FootballScreen> {
         setState(() {
           _matches = results.where((m) => !m.isEsports).toList();
           _computeCategorizedMatches();
+          _lastLoadedAt = DateTime.now();
           _isLoading = false;
           _isRefreshing = false;
         });
@@ -540,6 +544,7 @@ class FootballScreenState extends State<FootballScreen> {
                           Text(_errorMessage!, style: const TextStyle(color: Colors.white70, fontSize: 13)),
                           const SizedBox(height: 16),
                           TvFocusableCard(
+                            autoFocus: true,
                             onTap: () => _loadMatches(forceRefresh: true),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -588,11 +593,11 @@ class FootballScreenState extends State<FootballScreen> {
                                 _buildMatchGrid(major, crossAxisCount, isFirstSection: true, isMobile: isMobile),
                               ],
 
-                              // Khu vực 2: 🔴 Đang Diễn Ra (Trong 90') - Dưới nhóm tâm điểm
+                              // Khu vực 2: 🔴 Đang Diễn Ra - Dưới nhóm tâm điểm
                               if (ongoing.isNotEmpty) ...[
                                 SliverToBoxAdapter(
                                   child: _buildSectionHeader(
-                                    title: '🔴 Đang Diễn Ra (Trong 90\')',
+                                    title: '🔴 Đang Diễn Ra',
                                     count: ongoing.length.toString(),
                                     color: const Color(0xFFEF4444),
                                     subtitle: 'Các trận đấu đang trực tiếp thi đấu trên sân cỏ ngay lúc này',
@@ -623,11 +628,11 @@ class FootballScreenState extends State<FootballScreen> {
                                     title: '🏁 Trận Đấu Đã Kết Thúc',
                                     count: finished.length.toString(),
                                     color: const Color(0xFF64748B),
-                                    subtitle: 'Các trận đấu đã diễn ra hơn 90-100 phút trước',
+                                    subtitle: 'Các trận đấu đã kết thúc (gồm cả 15 phút nghỉ giữa giờ & bù giờ)',
                                     isMobile: isMobile,
                                   ),
                                 ),
-                                _buildMatchGrid(finished, crossAxisCount, isFirstSection: false, isMobile: isMobile),
+                                _buildMatchGrid(finished, crossAxisCount, isFirstSection: major.isEmpty && ongoing.isEmpty && others.isEmpty, isMobile: isMobile),
                               ],
 
                               // Trạng thái rỗng hoàn toàn (mất mạng hoặc chưa có lịch) -> hiện nút Thử lại
@@ -856,7 +861,7 @@ class FootballScreenState extends State<FootballScreen> {
     Widget footerWidget;
     if (isOngoing) {
       footerWidget = Text(
-        isMobile ? '🔴 ĐANG TRỰC TIẾP' : '🔴 ĐANG THI ĐẤU TRỰC TIẾP (TRONG 90\') 🔴',
+        isMobile ? '🔴 ĐANG TRỰC TIẾP' : '🔴 ĐANG THI ĐẤU • ${match.liveMinuteLabel.toUpperCase()} 🔴',
         style: TextStyle(color: const Color(0xFFF43F5E), fontSize: footerFontSize, fontWeight: FontWeight.bold),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,

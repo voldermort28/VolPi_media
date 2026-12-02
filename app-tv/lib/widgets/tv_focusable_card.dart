@@ -47,6 +47,7 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
   bool _isFocused = false;
   Timer? _holdTimer;
   bool _holdFired = false;
+  bool _keyDownReceived = false;
 
   // Chỉ giữ sống widget đang được focus để danh sách ảo hóa (virtualization) giải phóng RAM trên Android TV
   @override
@@ -81,6 +82,7 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
       if (!hasFocus) {
         _holdTimer?.cancel();
         _holdFired = false;
+        _keyDownReceived = false;
       }
       setState(() {
         _isFocused = hasFocus;
@@ -106,12 +108,32 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
             //    Tránh gọi ensureVisible bằng renderObj của thẻ vì thẻ nằm trong viewport ngang,
             //    khiến Flutter lấy offset trục ngang (0.0) áp vào trục dọc làm màn hình bị kéo giật lên đỉnh!
             if (!isSameRow && currentRow.mounted) {
-              Scrollable.ensureVisible(
-                currentRow.context,
-                alignment: widget.verticalScrollAlignment ?? 0.12,
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutQuad,
-              );
+              bool shouldScrollRow = true;
+              final rowRender = currentRow.context.findRenderObject();
+              if (rowRender is RenderBox && rowRender.attached && rowRender.hasSize) {
+                ScrollableState? vert = Scrollable.maybeOf(currentRow.context);
+                while (vert != null &&
+                    vert.axisDirection != AxisDirection.down &&
+                    vert.axisDirection != AxisDirection.up) {
+                  vert = Scrollable.maybeOf(vert.context);
+                }
+                final vpBox = vert?.context.findRenderObject();
+                if (vpBox is RenderBox && vpBox.attached && vpBox.hasSize) {
+                  final rowTop = rowRender.localToGlobal(Offset.zero).dy;
+                  final rowBottom = rowTop + rowRender.size.height;
+                  final vpTop = vpBox.localToGlobal(Offset.zero).dy;
+                  final vpBottom = vpTop + vpBox.size.height;
+                  shouldScrollRow = rowTop < (vpTop + 36.0) || rowBottom > (vpBottom - 24.0);
+                }
+              }
+              if (shouldScrollRow) {
+                Scrollable.ensureVisible(
+                  currentRow.context,
+                  alignment: widget.verticalScrollAlignment ?? 0.12,
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutQuad,
+                );
+              }
             }
 
             // 2. Duyệt ngang (Trái/Phải trong cùng hàng):
@@ -192,6 +214,7 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
   @override
   void dispose() {
     _holdTimer?.cancel();
+    _keyDownReceived = false;
     if (widget.focusNode == null) {
       _focusNode.dispose();
     } else {
@@ -203,6 +226,13 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
   @override
   Widget build(BuildContext context) {
     super.build(context);
+
+    final Widget clippedChild = widget.borderRadius == BorderRadius.zero
+        ? widget.child
+        : ClipRRect(
+            borderRadius: widget.borderRadius,
+            child: widget.child,
+          );
 
     Widget cardVisual = DecoratedBox(
       position: DecorationPosition.foreground,
@@ -216,10 +246,7 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
               color: widget.focusBorderColor.withOpacity(0.08),
             )
           : const BoxDecoration(),
-      child: ClipRRect(
-        borderRadius: widget.borderRadius,
-        child: widget.child,
-      ),
+      child: clippedChild,
     );
 
     if (widget.scale != 1.0) {
@@ -231,76 +258,80 @@ class _TvFocusableCardState extends State<TvFocusableCard> with AutomaticKeepAli
       );
     }
 
-    return RepaintBoundary(
-      child: Focus(
-        focusNode: _focusNode,
-        autofocus: widget.autoFocus,
-        onKeyEvent: (node, event) {
-          final isSelect = event.logicalKey == LogicalKeyboardKey.select ||
-              event.logicalKey == LogicalKeyboardKey.enter ||
-              event.logicalKey == LogicalKeyboardKey.gameButtonA;
+    // ListView/GridView đã tự bọc RepaintBoundary (addRepaintBoundaries: true);
+    // không lồng thêm RepaintBoundary thứ 2 để tiết kiệm VRAM/offscreen texture trên Android TV cấu hình yếu.
+    return Focus(
+      focusNode: _focusNode,
+      autofocus: widget.autoFocus,
+      onKeyEvent: (node, event) {
+        final isSelect = event.logicalKey == LogicalKeyboardKey.select ||
+            event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.gameButtonA;
 
-          if (!isSelect) return KeyEventResult.ignored;
+        if (!isSelect) return KeyEventResult.ignored;
 
-          // Nếu widget không đăng ký onLongPress, giữ nguyên 100% logic cũ (bấm phát ăn ngay)
-          if (widget.onLongPress == null) {
-            if (event is KeyDownEvent) {
-              widget.onTap();
-              return KeyEventResult.handled;
-            }
-            return KeyEventResult.ignored;
-          }
-
-          // Xử lý giữ phím OK trên remote TV (600ms)
+        // Nếu widget không đăng ký onLongPress, giữ nguyên logic bấm phát ăn ngay
+        if (widget.onLongPress == null) {
           if (event is KeyDownEvent) {
-            _holdFired = false;
-            _holdTimer?.cancel();
-            _holdTimer = Timer(const Duration(milliseconds: 600), () {
-              if (!mounted || !_focusNode.hasFocus) return;
-              _holdFired = true;
-              widget.onLongPress!();
-            });
+            widget.onTap();
             return KeyEventResult.handled;
           }
-
-          if (event is KeyUpEvent) {
-            _holdTimer?.cancel();
-            if (!_holdFired) {
-              // Thả phím trước 600ms -> Tap thông thường
-              widget.onTap();
-            }
-            _holdFired = false;
-            return KeyEventResult.handled;
-          }
-
-          if (event is KeyRepeatEvent) {
-            return KeyEventResult.handled;
-          }
-
           return KeyEventResult.ignored;
-        },
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              _focusNode.requestFocus();
-              widget.onTap();
-            },
-            onSecondaryTap: (widget.onSecondaryTap ?? widget.onLongPress) != null
-                ? () {
-                    _focusNode.requestFocus();
-                    (widget.onSecondaryTap ?? widget.onLongPress)!();
-                  }
-                : null,
-            onLongPress: widget.onLongPress != null
-                ? () {
-                    _focusNode.requestFocus();
-                    widget.onLongPress!();
-                  }
-                : null,
-            child: cardVisual,
-          ),
+        }
+
+        // Xử lý giữ phím OK trên remote TV (600ms) và chặn Ghost Tap khi vừa đóng dialog
+        if (event is KeyDownEvent) {
+          _keyDownReceived = true;
+          _holdFired = false;
+          _holdTimer?.cancel();
+          _holdTimer = Timer(const Duration(milliseconds: 600), () {
+            if (!mounted || !_focusNode.hasFocus) return;
+            _holdFired = true;
+            _keyDownReceived = false;
+            widget.onLongPress!();
+          });
+          return KeyEventResult.handled;
+        }
+
+        if (event is KeyUpEvent) {
+          _holdTimer?.cancel();
+          final shouldTap = _keyDownReceived && !_holdFired;
+          _keyDownReceived = false;
+          _holdFired = false;
+          if (shouldTap) {
+            // Thả phím trước 600ms sau khi chính thẻ này nhận KeyDown -> Tap thông thường
+            widget.onTap();
+          }
+          return KeyEventResult.handled;
+        }
+
+        if (event is KeyRepeatEvent) {
+          return KeyEventResult.handled;
+        }
+
+        return KeyEventResult.ignored;
+      },
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            _focusNode.requestFocus();
+            widget.onTap();
+          },
+          onSecondaryTap: (widget.onSecondaryTap ?? widget.onLongPress) != null
+              ? () {
+                  _focusNode.requestFocus();
+                  (widget.onSecondaryTap ?? widget.onLongPress)!();
+                }
+              : null,
+          onLongPress: widget.onLongPress != null
+              ? () {
+                  _focusNode.requestFocus();
+                  widget.onLongPress!();
+                }
+              : null,
+          child: cardVisual,
         ),
       ),
     );

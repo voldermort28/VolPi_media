@@ -30,6 +30,7 @@ const express = require("express");
 const axios = require("axios");
 const cheerio = require("cheerio");
 const crypto = require("crypto");
+const zlib = require("zlib");
 const { getRouter } = require("stremio-addon-sdk");
 const { assertSafeUrl } = require("./lib/ssrfGuard");
 
@@ -92,6 +93,41 @@ app.use((req, res, next) => {
   if (req.method === "OPTIONS") {
     return res.sendStatus(204);
   }
+  next();
+});
+
+// Lightweight zero-dependency gzip compression for JSON API responses (> 2KB)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers["accept-encoding"] || "").toLowerCase();
+  if (!acceptEncoding.includes("gzip")) return next();
+  if (req.path.includes("/stream") || req.path.includes("/hls") || req.path.includes("/seg")) {
+    return next();
+  }
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    if (res.headersSent) return origJson(body);
+    let payload;
+    try {
+      payload = JSON.stringify(body);
+    } catch (_) {
+      return origJson(body);
+    }
+    if (!payload || payload.length < 2048) {
+      return origJson(body);
+    }
+    zlib.gzip(Buffer.from(payload, "utf8"), { level: 4 }, (err, compressed) => {
+      if (err || res.headersSent) {
+        if (!res.headersSent) origJson(body);
+        return;
+      }
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.setHeader("Content-Length", String(compressed.length));
+      res.end(compressed);
+    });
+    return res;
+  };
   next();
 });
 
@@ -245,6 +281,7 @@ app.get("/api/version", (req, res) => {
     changelog: "• Cập nhật tính năng OTA Update tự động trong ứng dụng.\n• Hỗ trợ cập nhật 1 chạm cho Android TV / Điện thoại và iOS (TrollStore).\n• Tối ưu hóa hiệu năng và kết nối phát trực tiếp.",
     apkUrl: "https://stremio.laboon.vn/download/VolPi-Media-AndroidTV.apk",
     ipaUrl: "https://stremio.laboon.vn/download/VolPi-Media-iOS.ipa",
+    macosUrl: "https://stremio.laboon.vn/download/VolPi-Media-macOS.zip",
     published_at: new Date().toISOString()
   });
 });
@@ -643,7 +680,7 @@ app.all("/api/iptv/stream-proxy", (req, res, next) => {
 app.get("/api/iptv/channels", async (req, res) => {
   try {
     const forAdmin = req.query.admin === "true";
-    const forceRefresh = req.query.forceRefresh === "true" || !!req.query._t;
+    const forceRefresh = req.query.forceRefresh === "true";
     const sourceId = req.query.sourceId || req.query.source || "";
     const category = req.query.category || req.query.type || "";
     const data = await iptvService.getChannels({ forceRefresh, forAdmin, sourceId, category });
@@ -832,7 +869,16 @@ app.post("/api/gdrive/sources/toggle", authService.requireAuth, (req, res) => {
 app.get("/api/gdrive/folders/:folderId", async (req, res) => {
   try {
     const forceRefresh = req.query.forceRefresh === "true";
+    const directOnly = req.query.directOnly === "true";
     const data = await gdriveService.getFolderContents(req.params.folderId, { forceRefresh });
+    if (data && typeof data === "object") {
+      // Strip internal recursive index fields to drastically shrink TV JSON payloads
+      const { subfolderMeta, subfolderItems, allFolders, allVideos, allAudios, ...rest } = data;
+      if (directOnly) {
+        return res.json(rest);
+      }
+      return res.json({ ...rest, allFolders, allVideos, allAudios });
+    }
     res.json(data);
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });
@@ -1085,123 +1131,229 @@ app.post("/api/domains/candidates", authService.requireAuth, (req, res) => {
 });
 
 // ============================================================================
-// USER DATA SYNC (Cross-Device)
+// USER DATA SYNC (Cross-Device) - In-Memory Cache + Async Atomic Disk Flush
 // ============================================================================
 const USER_DATA_DIR = path.join(__dirname, "user_data");
 if (!fs.existsSync(USER_DATA_DIR)) fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+
+const syncMemoryCache = new Map();
+const syncWriteChains = new Map();
 
 function getSyncFilePath(syncKey) {
   const hash = crypto.createHash("sha256").update(String(syncKey)).digest("hex").slice(0, 16);
   return path.join(USER_DATA_DIR, `sync_${hash}.json`);
 }
 
-function readSyncData(syncKey) {
-  const filePath = getSyncFilePath(syncKey);
+function parseIsoEpochMs(str) {
+  if (!str) return 0;
+  const ms = Date.parse(String(str));
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function normalizeTombstoneMap(rawMap, rawIds, fallbackIso) {
+  const map = {};
+  if (rawMap && typeof rawMap === "object" && !Array.isArray(rawMap)) {
+    for (const [k, v] of Object.entries(rawMap)) {
+      if (k) map[k] = typeof v === "string" && v ? v : fallbackIso;
+    }
+  }
+  if (Array.isArray(rawIds)) {
+    for (const id of rawIds) {
+      if (id && !map[id]) {
+        map[id] = fallbackIso;
+      }
+    }
+  }
+  return map;
+}
+
+async function readSyncData(syncKey) {
+  const key = String(syncKey);
+  if (syncMemoryCache.has(key)) {
+    return syncMemoryCache.get(key);
+  }
+  const filePath = getSyncFilePath(key);
+  let loaded = {
+    history: [],
+    favorites: [],
+    deletedHistoryIds: [],
+    deletedFavoriteIds: [],
+    deletedHistoryMap: {},
+    deletedFavoriteMap: {},
+    lastSyncAt: null,
+  };
   try {
-    if (fs.existsSync(filePath)) {
-      return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const raw = await fs.promises.readFile(filePath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      loaded = { ...loaded, ...parsed };
     }
   } catch (e) {
-    console.error("Error reading sync data:", e.message);
+    if (e && e.code !== "ENOENT") {
+      console.error("Error reading sync data:", e.message);
+    }
   }
-  return { history: [], favorites: [], deletedHistoryIds: [], deletedFavoriteIds: [], lastSyncAt: null };
+  if (syncMemoryCache.size > 200) {
+    const firstKey = syncMemoryCache.keys().next().value;
+    if (firstKey !== undefined) syncMemoryCache.delete(firstKey);
+  }
+  syncMemoryCache.set(key, loaded);
+  return loaded;
 }
 
-function writeSyncData(syncKey, data) {
-  const filePath = getSyncFilePath(syncKey);
+function scheduleWriteSyncData(syncKey, data) {
+  const key = String(syncKey);
   data.lastSyncAt = new Date().toISOString();
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmpPath, filePath);
+  syncMemoryCache.set(key, data);
+
+  const filePath = getSyncFilePath(key);
+  const serialized = JSON.stringify(data, null, 2);
+  const prevChain = syncWriteChains.get(key) || Promise.resolve();
+  const nextChain = prevChain
+    .catch(() => {})
+    .then(async () => {
+      const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+      try {
+        await fs.promises.writeFile(tmpPath, serialized, "utf8");
+        await fs.promises.rename(tmpPath, filePath);
+      } catch (e) {
+        console.error("Error writing sync data:", e.message);
+        try {
+          await fs.promises.unlink(tmpPath);
+        } catch (_) {}
+      }
+    });
+  syncWriteChains.set(key, nextChain);
 }
 
-app.get("/api/user/sync", (req, res) => {
+app.get("/api/user/sync", async (req, res) => {
   const syncKey = req.query.key || req.headers["x-sync-key"] || "3105";
   if (!syncKey || String(syncKey).length < 2) {
     return res.status(400).json({ success: false, error: "Missing or invalid sync key" });
   }
-  const data = readSyncData(syncKey);
+  const data = await readSyncData(syncKey);
   res.json({ success: true, data });
 });
 
-app.post("/api/user/sync", (req, res) => {
+app.post("/api/user/sync", async (req, res) => {
   const syncKey = req.body.key || req.headers["x-sync-key"] || "3105";
   if (!syncKey || String(syncKey).length < 2) {
     return res.status(400).json({ success: false, error: "Missing or invalid sync key" });
   }
 
   const incoming = req.body || {};
-  const existing = readSyncData(syncKey);
+  const existing = await readSyncData(syncKey);
+  const nowIso = new Date().toISOString();
+  const fallbackOldIso = existing.lastSyncAt || nowIso;
 
-  const deletedHistorySet = new Set(existing.deletedHistoryIds || []);
-  const deletedFavSet = new Set(existing.deletedFavoriteIds || []);
+  const deletedHistoryMap = normalizeTombstoneMap(
+    existing.deletedHistoryMap,
+    existing.deletedHistoryIds,
+    fallbackOldIso
+  );
+  const deletedFavMap = normalizeTombstoneMap(
+    existing.deletedFavoriteMap,
+    existing.deletedFavoriteIds,
+    fallbackOldIso
+  );
 
   for (const delId of (incoming.deletedHistoryIds || [])) {
     if (delId) {
-      deletedHistorySet.add(delId);
+      deletedHistoryMap[delId] = nowIso;
     }
   }
   for (const delId of (incoming.deletedFavoriteIds || [])) {
     if (delId) {
-      deletedFavSet.add(delId);
+      deletedFavMap[delId] = nowIso;
     }
   }
 
-  // Merge history: keep item with latest updatedAt unless marked deleted
+  // Merge history: timestamped tombstones prevent stale devices from resurrecting deleted items
   const historyMap = new Map();
   for (const item of (existing.history || [])) {
-    if (item && item.id && !deletedHistorySet.has(item.id)) {
+    if (item && item.id && !deletedHistoryMap[item.id]) {
       historyMap.set(item.id, item);
     }
   }
   for (const item of (incoming.history || [])) {
-    if (item && item.id) {
-      // Re-added or newly watched item clears deletion tombstone
-      deletedHistorySet.delete(item.id);
-      const prev = historyMap.get(item.id);
-      if (!prev || (item.updatedAt || "") >= (prev.updatedAt || "")) {
-        historyMap.set(item.id, item);
+    if (!item || !item.id) continue;
+    const delAt = deletedHistoryMap[item.id];
+    const itemMs = parseIsoEpochMs(item.updatedAt);
+    if (delAt) {
+      const delMs = parseIsoEpochMs(delAt);
+      // Only revive if this item was genuinely watched AFTER the deletion timestamp
+      if (itemMs > delMs) {
+        delete deletedHistoryMap[item.id];
+      } else {
+        continue;
       }
     }
+    const prev = historyMap.get(item.id);
+    if (!prev || itemMs >= parseIsoEpochMs(prev.updatedAt)) {
+      historyMap.set(item.id, item);
+    }
   }
-  for (const delId of deletedHistorySet) {
+  for (const delId of Object.keys(deletedHistoryMap)) {
     historyMap.delete(delId);
   }
 
-  // Merge favorites: union by id, keep existing or incoming unless marked deleted
+  // Merge favorites: timestamped tombstones prevent stale resurrection while allowing true re-favorite
   const favMap = new Map();
   for (const item of (existing.favorites || [])) {
-    if (item && item.id && !deletedFavSet.has(item.id)) {
+    if (item && item.id && !deletedFavMap[item.id]) {
       favMap.set(item.id, item);
     }
   }
   for (const item of (incoming.favorites || [])) {
-    if (item && item.id) {
-      deletedFavSet.delete(item.id);
-      if (!favMap.has(item.id)) {
-        favMap.set(item.id, item);
+    if (!item || !item.id) continue;
+    const delAt = deletedFavMap[item.id];
+    const itemMs = parseIsoEpochMs(item.createdAt);
+    if (delAt) {
+      const delMs = parseIsoEpochMs(delAt);
+      if (itemMs > delMs) {
+        delete deletedFavMap[item.id];
+      } else {
+        continue;
       }
     }
+    const prev = favMap.get(item.id);
+    if (!prev || itemMs >= parseIsoEpochMs(prev.createdAt)) {
+      favMap.set(item.id, item);
+    }
   }
-  for (const delId of deletedFavSet) {
+  for (const delId of Object.keys(deletedFavMap)) {
     favMap.delete(delId);
   }
 
   const sortedHistory = Array.from(historyMap.values())
-    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+    .sort((a, b) => parseIsoEpochMs(b.updatedAt) - parseIsoEpochMs(a.updatedAt))
     .slice(0, 500);
   const sortedFavorites = Array.from(favMap.values())
-    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+    .sort((a, b) => parseIsoEpochMs(b.createdAt) - parseIsoEpochMs(a.createdAt))
     .slice(0, 500);
+
+  // Cap tombstone maps to most recent 500 entries
+  const trimTombstones = (mapObj) => {
+    const entries = Object.entries(mapObj)
+      .sort((a, b) => parseIsoEpochMs(b[1]) - parseIsoEpochMs(a[1]))
+      .slice(0, 500);
+    const trimmed = {};
+    for (const [k, v] of entries) trimmed[k] = v;
+    return trimmed;
+  };
+  const trimmedHistoryTombstones = trimTombstones(deletedHistoryMap);
+  const trimmedFavTombstones = trimTombstones(deletedFavMap);
 
   const merged = {
     history: sortedHistory,
     favorites: sortedFavorites,
-    deletedHistoryIds: Array.from(deletedHistorySet).slice(-500),
-    deletedFavoriteIds: Array.from(deletedFavSet).slice(-500),
+    deletedHistoryIds: Object.keys(trimmedHistoryTombstones),
+    deletedFavoriteIds: Object.keys(trimmedFavTombstones),
+    deletedHistoryMap: trimmedHistoryTombstones,
+    deletedFavoriteMap: trimmedFavTombstones,
   };
 
-  writeSyncData(syncKey, merged);
+  scheduleWriteSyncData(syncKey, merged);
   res.json({ success: true, data: merged });
 });
 

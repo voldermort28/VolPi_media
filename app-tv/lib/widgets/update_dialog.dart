@@ -45,6 +45,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
   double _progress = 0.0;
   String _progressText = '';
   String? _errorMessage;
+  int _lastProgressUiMs = 0;
+  int _lastProgressPct = -1;
 
   @override
   void dispose() {
@@ -54,10 +56,12 @@ class _UpdateDialogState extends State<UpdateDialog> {
     super.dispose();
   }
 
-  void _dismissDialog() {
+  void _dismissDialog({bool markSkipped = true}) {
     if (_isDismissed) return;
     _isDismissed = true;
-    UpdateDialog._skippedVersionInSession = widget.updateInfo.latestVersion;
+    if (markSkipped) {
+      UpdateDialog._skippedVersionInSession = widget.updateInfo.latestVersion;
+    }
     if (_isDownloading) {
       UpdateService.cancelActiveDownload();
     }
@@ -69,6 +73,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
   Future<void> _startUpdate() async {
     if (_isDownloading) return;
 
+    _lastProgressUiMs = 0;
+    _lastProgressPct = -1;
     setState(() {
       _isDownloading = true;
       _errorMessage = null;
@@ -80,22 +86,31 @@ class _UpdateDialogState extends State<UpdateDialog> {
       final success = await UpdateService.downloadAndInstallApk(
         downloadUrl: widget.updateInfo.apkUrl,
         onProgress: (progress, received, total) {
-          if (mounted && !_isDismissed) {
-            setState(() {
-              _progress = progress;
-              final recMB = (received / 1024 / 1024).toStringAsFixed(1);
-              final totalMB = (total / 1024 / 1024).toStringAsFixed(1);
-              final pct = (progress * 100).toInt();
-              _progressText = '$pct% ($recMB MB / $totalMB MB)';
-            });
+          if (!mounted || _isDismissed) return;
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          final pct = total > 0 ? (progress * 100).toInt() : -1;
+          if (pct != 100 && (nowMs - _lastProgressUiMs) < 120 && pct == _lastProgressPct) {
+            return;
           }
+          _lastProgressUiMs = nowMs;
+          _lastProgressPct = pct;
+          setState(() {
+            _progress = total > 0 ? progress : 0.0;
+            final recMB = (received / 1024 / 1024).toStringAsFixed(1);
+            if (total > 0) {
+              final totalMB = (total / 1024 / 1024).toStringAsFixed(1);
+              _progressText = '$pct% ($recMB MB / $totalMB MB)';
+            } else {
+              _progressText = 'Đã tải $recMB MB...';
+            }
+          });
         },
       );
 
       if (_isDismissed || !mounted) return;
 
       if (success) {
-        _dismissDialog();
+        _dismissDialog(markSkipped: false);
       } else {
         setState(() {
           _isDownloading = false;
@@ -108,7 +123,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       final success = await UpdateService.installIpaTrollStore(widget.updateInfo.ipaUrl);
       if (mounted && !_isDismissed) {
         if (success) {
-          _dismissDialog();
+          _dismissDialog(markSkipped: false);
         } else {
           setState(() {
             _isDownloading = false;
@@ -128,7 +143,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
         await launchUrl(uri, mode: LaunchMode.externalApplication);
       }
       if (mounted && !_isDismissed) {
-        _dismissDialog();
+        _dismissDialog(markSkipped: false);
       }
     }
   }
@@ -157,9 +172,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
               border: Border.all(color: const Color(0xFF0284C7), width: 1.5),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFF0284C7).withOpacity(0.3),
-                  blurRadius: 30,
-                  spreadRadius: 2,
+                  color: const Color(0xFF0284C7).withOpacity(0.25),
+                  blurRadius: 10,
                 ),
               ],
             ),

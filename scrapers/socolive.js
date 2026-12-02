@@ -39,7 +39,7 @@ function parseSocoliveTime(timeStr, statusText = '') {
 
   const isFinished = combined.includes('hết giờ') ||
                      combined.includes('kết thúc') ||
-                     combined.includes('ft') ||
+                     /\bft\b/i.test(combined) ||
                      combined.includes('finished');
 
   const isLive = !isFinished && (
@@ -62,21 +62,28 @@ function parseSocoliveTime(timeStr, statusText = '') {
   const hour = parseInt(m[1], 10);
   const min = parseInt(m[2], 10);
   const day = parseInt(m[3], 10);
-  const month = parseInt(m[4], 10) - 1;
+  const month = parseInt(m[4], 10); // 1-12
+  if (hour > 23 || min > 59 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return { isLive, isFinished, ts: isLive ? Date.now() : 0 };
+  }
 
-  const now = new Date();
-  let year = now.getFullYear();
-  if (now.getMonth() === 11 && month === 0) year += 1;
+  // Always compute current year/month in Vietnam timezone (GMT+7), independent of server OS TZ
+  const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const vnYear = vnNow.getUTCFullYear();
+  const vnMonth = vnNow.getUTCMonth() + 1;
+  let year = vnYear;
+  if (vnMonth === 12 && month === 1) year += 1;
+  else if (vnMonth === 1 && month === 12) year -= 1;
 
   // Socolive times are ALWAYS in Vietnam timezone (GMT+7).
-  const mm = String(month + 1).padStart(2, '0');
+  const mm = String(month).padStart(2, '0');
   const dd = String(day).padStart(2, '0');
   const hh = String(hour).padStart(2, '0');
   const ii = String(min).padStart(2, '0');
   const isoStr = `${year}-${mm}-${dd}T${hh}:${ii}:00+07:00`;
   const ts = new Date(isoStr).getTime();
 
-  return { isLive, isFinished, ts };
+  return { isLive, isFinished, ts: Number.isNaN(ts) ? 0 : ts };
 }
 
 /**

@@ -14,6 +14,10 @@ class PlayerSettingsService {
   double _preMuteVolume = 1.0;
   bool _useNetflixUI = true;
   bool _isInitialized = false;
+  bool _hasUserModified = false;
+  bool _dirty = false;
+  String? _cachedDocsPath;
+  Future<void>? _initFuture;
   Timer? _writeDebounce;
   Future<void> _writeQueue = Future.value();
 
@@ -24,17 +28,28 @@ class PlayerSettingsService {
   double get preMuteVolume => _preMuteVolume;
   bool get useNetflixUI => _useNetflixUI;
 
-  /// Khởi tạo và nạp cài đặt đã lưu từ file JSON vào RAM
-  Future<void> init() async {
-    if (_isInitialized) return;
+  Future<String> _getDocsPath() async {
+    if (_cachedDocsPath != null) return _cachedDocsPath!;
+    final dir = await getApplicationDocumentsDirectory();
+    _cachedDocsPath = dir.path;
+    return _cachedDocsPath!;
+  }
+
+  /// Khởi tạo và nạp cài đặt đã lưu từ file JSON vào RAM (memoized, chống ghi đè nếu user đã chỉnh)
+  Future<void> init() {
+    if (_isInitialized) return Future.value();
+    return _initFuture ??= _doInit();
+  }
+
+  Future<void> _doInit() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/volpi_player_settings.json');
+      final path = await _getDocsPath();
+      final file = File('$path/volpi_player_settings.json');
       if (await file.exists()) {
         final content = await file.readAsString();
         if (content.trim().isNotEmpty) {
           final data = jsonDecode(content);
-          if (data is Map<String, dynamic>) {
+          if (data is Map<String, dynamic> && !_hasUserModified) {
             if (data['volume'] is num) {
               _volume = (data['volume'] as num).toDouble().clamp(0.0, 1.0);
             }
@@ -44,7 +59,6 @@ class PlayerSettingsService {
             if (data['preMuteVolume'] is num) {
               _preMuteVolume = (data['preMuteVolume'] as num).toDouble().clamp(0.0, 1.0);
             }
-            // Mặc định thống nhất sử dụng giao diện Netflix
             _useNetflixUI = true;
             uiChangeNotifier.value = _useNetflixUI;
           }
@@ -62,18 +76,31 @@ class PlayerSettingsService {
     if (_useNetflixUI != value) {
       _useNetflixUI = value;
       uiChangeNotifier.value = value;
+      _dirty = true;
       _scheduleWrite();
     }
   }
 
   /// Cập nhật và lưu mức âm lượng bền vững (có debounce 300ms chống ghi đĩa liên tục khi kéo slider)
   void saveVolume({required double volume, required bool isMuted, double? preMuteVolume}) {
+    _hasUserModified = true;
     _volume = volume.clamp(0.0, 1.0);
     _isMuted = isMuted;
     if (preMuteVolume != null) {
       _preMuteVolume = preMuteVolume.clamp(0.0, 1.0);
     }
+    _dirty = true;
     _scheduleWrite();
+  }
+
+  /// Xả ngay dữ liệu âm lượng chưa kịp ghi xuống đĩa (gọi khi thoát player / thoát app)
+  Future<void> flush() async {
+    _writeDebounce?.cancel();
+    _writeDebounce = null;
+    if (_dirty) {
+      _enqueueWrite();
+    }
+    await _writeQueue;
   }
 
   void _scheduleWrite() {
@@ -88,10 +115,12 @@ class PlayerSettingsService {
   }
 
   Future<void> _writeToDisk() async {
+    if (!_dirty) return;
+    _dirty = false;
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/volpi_player_settings.json');
-      final tmpFile = File('${dir.path}/volpi_player_settings.json.tmp');
+      final path = await _getDocsPath();
+      final file = File('$path/volpi_player_settings.json');
+      final tmpFile = File('$path/volpi_player_settings.json.tmp');
       final data = {
         'volume': _volume,
         'isMuted': _isMuted,
@@ -101,6 +130,7 @@ class PlayerSettingsService {
       await tmpFile.writeAsString(jsonEncode(data), flush: true);
       await tmpFile.rename(file.path);
     } catch (e) {
+      _dirty = true;
       debugPrint('PlayerSettingsService._writeToDisk error: $e');
     }
   }

@@ -1,6 +1,9 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show compute;
+import 'dart:io' show HttpClient;
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import '../models/match_model.dart';
 export '../models/match_model.dart';
 import '../models/anime_model.dart';
@@ -9,9 +12,10 @@ import '../models/iptv_channel_model.dart';
 import '../models/gdrive_model.dart';
 import '../models/telegram_model.dart';
 
-/// Top-level background-isolate JSON parsers (keeps Android TV UI thread at 60fps with zero ANR)
-List<MatchModel> _parseAndSortMatchesIsolate(String rawJson) {
-  final data = json.decode(rawJson);
+/// Top-level background-isolate JSON parsers accepting raw Uint8List bytes
+/// (runs BOTH utf8.decode AND json.decode AND model construction off the Android TV UI thread)
+List<MatchModel> _parseAndSortMatchesIsolate(Uint8List bytes) {
+  final data = json.decode(utf8.decode(bytes));
   if (data is List && data.isNotEmpty) {
     final matches = data
         .whereType<Map>()
@@ -23,8 +27,8 @@ List<MatchModel> _parseAndSortMatchesIsolate(String rawJson) {
   return [];
 }
 
-List<MatchModel> _parseAndSortCatalogMatchesIsolate(String rawJson) {
-  final data = json.decode(rawJson);
+List<MatchModel> _parseAndSortCatalogMatchesIsolate(Uint8List bytes) {
+  final data = json.decode(utf8.decode(bytes));
   if (data is Map && data['metas'] is List) {
     final List list = data['metas'] as List;
     final matches = list
@@ -51,8 +55,8 @@ class HomeFootballSchedules {
   static const HomeFootballSchedules empty = HomeFootballSchedules();
 }
 
-HomeFootballSchedules _parseHomeSchedulesIsolate(String rawJson) {
-  final data = json.decode(rawJson);
+HomeFootballSchedules _parseHomeSchedulesIsolate(Uint8List bytes) {
+  final data = json.decode(utf8.decode(bytes));
   if (data is! Map) return HomeFootballSchedules.empty;
 
   List<MatchModel> parseList(dynamic raw) {
@@ -79,8 +83,8 @@ HomeFootballSchedules _parseHomeSchedulesIsolate(String rawJson) {
   );
 }
 
-List<IptvChannelModel> _parseIptvChannelsIsolate(String rawJson) {
-  final data = json.decode(rawJson);
+List<IptvChannelModel> _parseIptvChannelsIsolate(Uint8List bytes) {
+  final data = json.decode(utf8.decode(bytes));
   if (data is List) {
     return data
         .whereType<Map>()
@@ -90,18 +94,99 @@ List<IptvChannelModel> _parseIptvChannelsIsolate(String rawJson) {
   return [];
 }
 
+List<AnimeModel> _parseAnimeCatalogIsolate(Uint8List bytes) {
+  final data = json.decode(utf8.decode(bytes));
+  if (data is Map && data['metas'] is List) {
+    return (data['metas'] as List)
+        .whereType<Map>()
+        .map((item) => AnimeModel.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+  return [];
+}
+
+AnimeModel? _parseAnimeDetailsIsolate(Uint8List bytes) {
+  final data = json.decode(utf8.decode(bytes));
+  if (data is Map && data['meta'] is Map) {
+    return AnimeModel.fromJson(Map<String, dynamic>.from(data['meta'] as Map));
+  }
+  return null;
+}
+
+GDriveFolderContentResult? _parseGDriveFolderIsolate(Uint8List bytes) {
+  final data = json.decode(utf8.decode(bytes));
+  if (data is Map) {
+    return GDriveFolderContentResult.fromJson(Map<String, dynamic>.from(data));
+  }
+  return null;
+}
+
+TelegramChannelVideosResult? _parseTelegramVideosIsolate(Uint8List bytes) {
+  final data = json.decode(utf8.decode(bytes));
+  if (data is Map) {
+    return TelegramChannelVideosResult.fromJson(Map<String, dynamic>.from(data));
+  }
+  return null;
+}
+
+class _TimedCacheEntry<T> {
+  final T value;
+  final DateTime cachedAt;
+  const _TimedCacheEntry(this.value, this.cachedAt);
+}
+
 class ApiService {
   static const String defaultHost = 'https://stremio.laboon.vn';
+  static ApiService? _activeInstance;
+
   final String baseUrl;
   final http.Client _client;
+
   HomeFootballSchedules? _homeSchedulesCache;
   DateTime? _homeSchedulesCachedAt;
+  Future<HomeFootballSchedules>? _inFlightHomeSchedules;
 
-  ApiService({this.baseUrl = defaultHost, http.Client? client}) : _client = client ?? http.Client();
+  final Map<String, _TimedCacheEntry<List<MatchModel>>> _matchesCache = {};
+  final Map<String, Future<List<MatchModel>>> _inFlightMatches = {};
+
+  _TimedCacheEntry<List<IptvChannelModel>>? _iptvChannelsCache;
+  Future<List<IptvChannelModel>>? _inFlightIptvChannels;
+
+  final Map<String, _TimedCacheEntry<List<AnimeModel>>> _animeCatalogCache = {};
+  final Map<String, Future<List<AnimeModel>>> _inFlightAnimeCatalog = {};
+
+  static http.Client _createDefaultClient() {
+    if (kIsWeb) return http.Client();
+    final ioHttp = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8)
+      ..idleTimeout = const Duration(seconds: 15)
+      ..maxConnectionsPerHost = 6
+      ..autoUncompress = true;
+    return IOClient(ioHttp);
+  }
+
+  ApiService({this.baseUrl = defaultHost, http.Client? client})
+      : _client = client ?? _createDefaultClient() {
+    _activeInstance = this;
+  }
 
   http.Client get client => _client;
 
+  /// Giải phóng toàn bộ bộ nhớ đệm ngắn hạn khi Android TV báo thiếu RAM
+  void clearMemoryCaches() {
+    _homeSchedulesCache = null;
+    _homeSchedulesCachedAt = null;
+    _matchesCache.clear();
+    _iptvChannelsCache = null;
+    _animeCatalogCache.clear();
+  }
+
+  static void clearGlobalMemoryCaches() {
+    _activeInstance?.clearMemoryCaches();
+  }
+
   void dispose() {
+    clearMemoryCaches();
     _client.close();
   }
 
@@ -113,7 +198,22 @@ class ApiService {
         DateTime.now().difference(_homeSchedulesCachedAt!).inMinutes < 10) {
       return _homeSchedulesCache!;
     }
+    if (!forceRefresh && _inFlightHomeSchedules != null) {
+      return _inFlightHomeSchedules!;
+    }
 
+    final future = _fetchHomeFootballSchedules(forceRefresh: forceRefresh);
+    _inFlightHomeSchedules = future;
+    try {
+      return await future;
+    } finally {
+      if (_inFlightHomeSchedules == future) {
+        _inFlightHomeSchedules = null;
+      }
+    }
+  }
+
+  Future<HomeFootballSchedules> _fetchHomeFootballSchedules({required bool forceRefresh}) async {
     final url = forceRefresh
         ? '$baseUrl/api/football/home-schedules?force=1&_t=${DateTime.now().millisecondsSinceEpoch}'
         : '$baseUrl/api/football/home-schedules';
@@ -121,8 +221,7 @@ class ApiService {
     try {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
-        final rawBody = utf8.decode(res.bodyBytes);
-        final parsed = await compute(_parseHomeSchedulesIsolate, rawBody);
+        final parsed = await compute(_parseHomeSchedulesIsolate, res.bodyBytes);
         _homeSchedulesCache = parsed;
         _homeSchedulesCachedAt = DateTime.now();
         return parsed;
@@ -132,16 +231,38 @@ class ApiService {
   }
 
   // =========================================================================
-  // =========================================================================
   // 1. FOOTBALL / XÔI LẠC TV & SOCOLIVE TV
   // =========================================================================
 
-  /// Fetches live matches.
-  /// If forceRefresh is true, appends timestamp query to bypass any client/CDN cache.
-  /// source can be 'xoilac', 'socolive', 'gavang', or 'vebo'.
+  /// Fetches live matches (with 45s in-memory cache & in-flight deduplication to avoid duplicate TV startup/search storms).
   Future<List<MatchModel>> getLiveMatches({bool forceRefresh = false, String source = 'xoilac'}) async {
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
     final src = source.toLowerCase();
+    if (!forceRefresh) {
+      final cached = _matchesCache[src];
+      if (cached != null && DateTime.now().difference(cached.cachedAt).inSeconds < 45) {
+        return cached.value;
+      }
+      final existing = _inFlightMatches[src];
+      if (existing != null) return existing;
+    }
+
+    final future = _fetchLiveMatches(src, forceRefresh: forceRefresh);
+    _inFlightMatches[src] = future;
+    try {
+      final result = await future;
+      if (result.isNotEmpty) {
+        _matchesCache[src] = _TimedCacheEntry(result, DateTime.now());
+      }
+      return result;
+    } finally {
+      if (_inFlightMatches[src] == future) {
+        _inFlightMatches.remove(src);
+      }
+    }
+  }
+
+  Future<List<MatchModel>> _fetchLiveMatches(String src, {required bool forceRefresh}) async {
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
 
     // 1. Try direct API endpoint first (richest metadata & logo URLs)
     String apiUrl = '$baseUrl/api/matches?_t=$timestamp';
@@ -156,8 +277,7 @@ class ApiService {
     try {
       final res = await _client.get(Uri.parse(apiUrl)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
-        final rawBody = utf8.decode(res.bodyBytes);
-        final matches = await compute(_parseAndSortMatchesIsolate, rawBody);
+        final matches = await compute(_parseAndSortMatchesIsolate, res.bodyBytes);
         if (matches.isNotEmpty) return matches;
       }
     } catch (_) {}
@@ -179,12 +299,9 @@ class ApiService {
     try {
       final res = await _client.get(Uri.parse(catalogUrl)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
-        final rawBody = utf8.decode(res.bodyBytes);
-        return await compute(_parseAndSortCatalogMatchesIsolate, rawBody);
+        return await compute(_parseAndSortCatalogMatchesIsolate, res.bodyBytes);
       }
-    } catch (e) {
-      // Log or handle error
-    }
+    } catch (_) {}
     return [];
   }
 
@@ -202,11 +319,12 @@ class ApiService {
         final res = await _client.get(Uri.parse(directUrl)).timeout(const Duration(seconds: 12));
         if (res.statusCode == 200) {
           final data = json.decode(utf8.decode(res.bodyBytes));
-          if (data['streams'] != null && data['streams'] is List) {
-            final List list = data['streams'];
-            if (list.isNotEmpty) {
-              return list.map((item) => StreamChannel.fromJson(item)).toList();
-            }
+          if (data is Map && data['streams'] is List) {
+            final parsed = (data['streams'] as List)
+                .whereType<Map>()
+                .map((item) => StreamChannel.fromJson(Map<String, dynamic>.from(item)))
+                .toList();
+            if (parsed.isNotEmpty) return parsed;
           }
         }
       } catch (_) {}
@@ -218,11 +336,12 @@ class ApiService {
         final res = await _client.get(Uri.parse(directUrl)).timeout(const Duration(seconds: 12));
         if (res.statusCode == 200) {
           final data = json.decode(utf8.decode(res.bodyBytes));
-          if (data['streams'] != null && data['streams'] is List) {
-            final List list = data['streams'];
-            if (list.isNotEmpty) {
-              return list.map((item) => StreamChannel.fromJson(item)).toList();
-            }
+          if (data is Map && data['streams'] is List) {
+            final parsed = (data['streams'] as List)
+                .whereType<Map>()
+                .map((item) => StreamChannel.fromJson(Map<String, dynamic>.from(item)))
+                .toList();
+            if (parsed.isNotEmpty) return parsed;
           }
         }
       } catch (_) {}
@@ -241,14 +360,14 @@ class ApiService {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['streams'] != null) {
-          final List list = data['streams'];
-          return list.map((item) => StreamChannel.fromJson(item)).toList();
+        if (data is Map && data['streams'] is List) {
+          return (data['streams'] as List)
+              .whereType<Map>()
+              .map((item) => StreamChannel.fromJson(Map<String, dynamic>.from(item)))
+              .toList();
         }
       }
-    } catch (e) {
-      // Log error
-    }
+    } catch (_) {}
     return [];
   }
 
@@ -256,24 +375,45 @@ class ApiService {
   // 2. YUMEI ANIME & TOKUSATSU
   // =========================================================================
 
-  Future<List<AnimeModel>> getAnimeCatalog(String catalogId, {String? genre}) async {
-    String url = '$baseUrl/catalog/series/$catalogId.json';
+  Future<List<AnimeModel>> getAnimeCatalog(String catalogId, {String? genre, bool forceRefresh = false}) async {
+    final cacheKey = '$catalogId|${genre ?? ''}';
+    if (!forceRefresh) {
+      final cached = _animeCatalogCache[cacheKey];
+      if (cached != null && DateTime.now().difference(cached.cachedAt).inMinutes < 3) {
+        return cached.value;
+      }
+      final existing = _inFlightAnimeCatalog[cacheKey];
+      if (existing != null) return existing;
+    }
+
+    final future = _fetchAnimeCatalog(catalogId, genre: genre);
+    _inFlightAnimeCatalog[cacheKey] = future;
+    try {
+      final result = await future;
+      if (result.isNotEmpty) {
+        _animeCatalogCache[cacheKey] = _TimedCacheEntry(result, DateTime.now());
+      }
+      return result;
+    } finally {
+      if (_inFlightAnimeCatalog[cacheKey] == future) {
+        _inFlightAnimeCatalog.remove(cacheKey);
+      }
+    }
+  }
+
+  Future<List<AnimeModel>> _fetchAnimeCatalog(String catalogId, {String? genre}) async {
+    final String catalogType = catalogId == 'yumei-movies' ? 'movie' : 'series';
+    String url = '$baseUrl/catalog/$catalogType/$catalogId.json';
     if (genre != null && genre.isNotEmpty) {
-      url = '$baseUrl/catalog/series/$catalogId/genre=${Uri.encodeComponent(genre)}.json';
+      url = '$baseUrl/catalog/$catalogType/$catalogId/genre=${Uri.encodeComponent(genre)}.json';
     }
 
     try {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
-        final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['metas'] != null) {
-          final List list = data['metas'];
-          return list.map((item) => AnimeModel.fromJson(item)).toList();
-        }
+        return await compute(_parseAnimeCatalogIsolate, res.bodyBytes);
       }
-    } catch (e) {
-      // Log error
-    }
+    } catch (_) {}
     return [];
   }
 
@@ -282,14 +422,9 @@ class ApiService {
     try {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
-        final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['meta'] != null) {
-          return AnimeModel.fromJson(data['meta']);
-        }
+        return await compute(_parseAnimeDetailsIsolate, res.bodyBytes);
       }
-    } catch (e) {
-      // Log error
-    }
+    } catch (_) {}
     return null;
   }
 
@@ -306,17 +441,15 @@ class ApiService {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['streams'] != null && (data['streams'] as List).isNotEmpty) {
-          final List list = data['streams'];
+        if (data is Map && data['streams'] is List && (data['streams'] as List).isNotEmpty) {
+          final List list = data['streams'] as List;
           return list
               .where((s) => s is Map && s['url'] != null && s['url'].toString().startsWith('http'))
               .map<StreamChannel>((s) => StreamChannel.fromJson(Map<String, dynamic>.from(s as Map)))
               .toList();
         }
       }
-    } catch (e) {
-      // Log error
-    }
+    } catch (_) {}
     return [];
   }
 
@@ -367,9 +500,11 @@ class ApiService {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['metas'] != null) {
-          final List list = data['metas'];
-          return list.map((item) => MovieModel.fromJson(item)).toList();
+        if (data is Map && data['metas'] is List) {
+          return (data['metas'] as List)
+              .whereType<Map>()
+              .map((item) => MovieModel.fromJson(Map<String, dynamic>.from(item)))
+              .toList();
         }
       }
     } catch (e) {
@@ -421,9 +556,11 @@ class ApiService {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['metas'] != null) {
-          final List list = data['metas'];
-          return list.map((item) => MovieModel.fromJson(item)).toList();
+        if (data is Map && data['metas'] is List) {
+          return (data['metas'] as List)
+              .whereType<Map>()
+              .map((item) => MovieModel.fromJson(Map<String, dynamic>.from(item)))
+              .toList();
         }
       }
     } catch (e) {
@@ -475,9 +612,11 @@ class ApiService {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['metas'] != null) {
-          final List list = data['metas'];
-          return list.map((item) => MovieModel.fromJson(item)).toList();
+        if (data is Map && data['metas'] is List) {
+          return (data['metas'] as List)
+              .whereType<Map>()
+              .map((item) => MovieModel.fromJson(Map<String, dynamic>.from(item)))
+              .toList();
         }
       }
     } catch (e) {
@@ -529,9 +668,11 @@ class ApiService {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['metas'] != null) {
-          final List list = data['metas'];
-          return list.map((item) => MovieModel.fromJson(item)).toList();
+        if (data is Map && data['metas'] is List) {
+          return (data['metas'] as List)
+              .whereType<Map>()
+              .map((item) => MovieModel.fromJson(Map<String, dynamic>.from(item)))
+              .toList();
         }
       }
     } catch (e) {
@@ -577,9 +718,11 @@ class ApiService {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['metas'] != null) {
-          final List list = data['metas'];
-          return list.map((item) => MovieModel.fromJson(item)).toList();
+        if (data is Map && data['metas'] is List) {
+          return (data['metas'] as List)
+              .whereType<Map>()
+              .map((item) => MovieModel.fromJson(Map<String, dynamic>.from(item)))
+              .toList();
         }
       }
     } catch (e) {
@@ -625,9 +768,11 @@ class ApiService {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data['metas'] != null) {
-          final List list = data['metas'];
-          return list.map((item) => MovieModel.fromJson(item)).toList();
+        if (data is Map && data['metas'] is List) {
+          return (data['metas'] as List)
+              .whereType<Map>()
+              .map((item) => MovieModel.fromJson(Map<String, dynamic>.from(item)))
+              .toList();
         }
       }
     } catch (e) {
@@ -654,20 +799,41 @@ class ApiService {
   // =========================================================================
 
   Future<List<IptvChannelModel>> getIptvChannels({bool forceRefresh = false}) async {
+    if (!forceRefresh) {
+      final cached = _iptvChannelsCache;
+      if (cached != null && DateTime.now().difference(cached.cachedAt).inSeconds < 45) {
+        return cached.value;
+      }
+      if (_inFlightIptvChannels != null) return _inFlightIptvChannels!;
+    }
+
+    final future = _fetchIptvChannels(forceRefresh: forceRefresh);
+    _inFlightIptvChannels = future;
+    try {
+      final result = await future;
+      if (result.isNotEmpty) {
+        _iptvChannelsCache = _TimedCacheEntry(result, DateTime.now());
+      }
+      return result;
+    } finally {
+      if (_inFlightIptvChannels == future) {
+        _inFlightIptvChannels = null;
+      }
+    }
+  }
+
+  Future<List<IptvChannelModel>> _fetchIptvChannels({required bool forceRefresh}) async {
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final url = forceRefresh
-        ? '$baseUrl/api/iptv/channels?_t=$timestamp'
+        ? '$baseUrl/api/iptv/channels?forceRefresh=true&_t=$timestamp'
         : '$baseUrl/api/iptv/channels';
 
     try {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
-        final rawBody = utf8.decode(res.bodyBytes);
-        return await compute(_parseIptvChannelsIsolate, rawBody);
+        return await compute(_parseIptvChannelsIsolate, res.bodyBytes);
       }
-    } catch (e) {
-      // Log error
-    }
+    } catch (_) {}
     return [];
   }
 
@@ -679,24 +845,13 @@ class ApiService {
         final data = json.decode(utf8.decode(res.bodyBytes));
         if (data is List) {
           return data
-              .where((item) => item is Map<String, dynamic> || item is Map)
-              .map<IptvSourceModel>((item) => IptvSourceModel.fromJson(Map<String, dynamic>.from(item as Map)))
+              .whereType<Map>()
+              .map<IptvSourceModel>((item) => IptvSourceModel.fromJson(Map<String, dynamic>.from(item)))
               .toList();
         }
       }
-    } catch (_) {
-      // Log error
-    }
+    } catch (_) {}
     return [];
-  }
-
-  Future<bool> refreshIptvSourceOnServer() async {
-    try {
-      final res = await _client.post(Uri.parse('$baseUrl/api/iptv/refresh')).timeout(const Duration(seconds: 15));
-      return res.statusCode == 200;
-    } catch (_) {
-      return false;
-    }
   }
 
   // =========================================================================
@@ -719,8 +874,8 @@ class ApiService {
         final data = json.decode(utf8.decode(res.bodyBytes));
         if (data is List) {
           return data
-              .where((item) => item is Map<String, dynamic> || item is Map)
-              .map<GDriveSourceModel>((item) => GDriveSourceModel.fromJson(Map<String, dynamic>.from(item as Map)))
+              .whereType<Map>()
+              .map<GDriveSourceModel>((item) => GDriveSourceModel.fromJson(Map<String, dynamic>.from(item)))
               .where((s) => s.enabled)
               .toList();
         }
@@ -729,19 +884,16 @@ class ApiService {
     return [];
   }
 
-  /// Fetch folder contents (subfolders + video files)
+  /// Fetch folder contents (direct subfolders + videos + audios; omits 3x redundant recursive trees on TV)
   Future<GDriveFolderContentResult?> getGDriveFolderContents(String folderId, {bool forceRefresh = false}) async {
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final url = forceRefresh
-        ? '$baseUrl/api/gdrive/folders/$folderId?forceRefresh=true&_t=$timestamp'
-        : '$baseUrl/api/gdrive/folders/$folderId';
+        ? '$baseUrl/api/gdrive/folders/$folderId?directOnly=true&forceRefresh=true&_t=$timestamp'
+        : '$baseUrl/api/gdrive/folders/$folderId?directOnly=true';
     try {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 30));
       if (res.statusCode == 200) {
-        final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data is Map<String, dynamic> || data is Map) {
-          return GDriveFolderContentResult.fromJson(Map<String, dynamic>.from(data as Map));
-        }
+        return await compute(_parseGDriveFolderIsolate, res.bodyBytes);
       }
     } catch (_) {}
     return null;
@@ -785,20 +937,34 @@ class ApiService {
     return [];
   }
 
-  /// Fetch video messages from a Telegram channel
-  Future<TelegramChannelVideosResult?> getTelegramVideos(String channelId, {bool forceRefresh = false, int limit = 2500}) async {
+  /// Fetch video messages from a Telegram channel (parsed in background isolate to prevent TV UI stall)
+  Future<TelegramChannelVideosResult?> getTelegramVideos(
+    String channelId, {
+    bool forceRefresh = false,
+    int limit = 600,
+    int? page,
+    int? pageSize,
+    String? search,
+  }) async {
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final encodedId = Uri.encodeComponent(channelId);
-    final url = forceRefresh
-        ? '$baseUrl/api/telegram/channels/$encodedId/videos?forceRefresh=true&limit=$limit&_t=$timestamp'
-        : '$baseUrl/api/telegram/channels/$encodedId/videos?limit=$limit';
+    final params = <String>[];
+    if (forceRefresh) params.add('forceRefresh=true');
+    if (page != null && pageSize != null) {
+      params.add('page=$page');
+      params.add('pageSize=$pageSize');
+    } else {
+      params.add('limit=$limit');
+    }
+    if (search != null && search.trim().isNotEmpty) {
+      params.add('search=${Uri.encodeComponent(search.trim())}');
+    }
+    if (forceRefresh) params.add('_t=$timestamp');
+    final url = '$baseUrl/api/telegram/channels/$encodedId/videos?${params.join('&')}';
     try {
       final res = await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 30));
       if (res.statusCode == 200) {
-        final data = json.decode(utf8.decode(res.bodyBytes));
-        if (data is Map<String, dynamic> || data is Map) {
-          return TelegramChannelVideosResult.fromJson(Map<String, dynamic>.from(data as Map));
-        }
+        return await compute(_parseTelegramVideosIsolate, res.bodyBytes);
       }
     } catch (_) {}
     return null;

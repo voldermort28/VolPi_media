@@ -12,11 +12,11 @@ class UpdateService {
   static const String _defaultApiHost = 'https://stremio.laboon.vn';
   static const String _fallbackGitHubApi = 'https://api.github.com/repos/voldermort28/VolPi_media/releases/latest';
   static http.Client? _activeDownloadClient;
-  static bool _isDownloadCancelled = false;
+  static int _downloadSessionId = 0;
 
   /// Hủy tiến trình tải APK đang chạy (khi người dùng bấm Bỏ qua / Hủy)
   static void cancelActiveDownload() {
-    _isDownloadCancelled = true;
+    _downloadSessionId++;
     try {
       _activeDownloadClient?.close();
     } catch (_) {}
@@ -39,7 +39,7 @@ class UpdateService {
   }
 
   /// Check if a newer version is available.
-  static Future<UpdateInfo?> checkForUpdate({String apiHost = _defaultApiHost}) async {
+  static Future<UpdateInfo?> checkForUpdate({String apiHost = _defaultApiHost, http.Client? client}) async {
     try {
       final packageInfo = await PackageInfo.fromPlatform();
       final currentVersion = packageInfo.version;
@@ -47,14 +47,13 @@ class UpdateService {
 
       // 1. Try VPS version endpoint first (Fastest in VN, no rate limit)
       try {
-        final vpsRes = await http.get(
-          Uri.parse('$apiHost/api/version?_t=${DateTime.now().millisecondsSinceEpoch}'),
-        ).timeout(const Duration(seconds: 4));
+        final uri = Uri.parse('$apiHost/api/version?_t=${DateTime.now().millisecondsSinceEpoch}');
+        final vpsRes = await (client != null ? client.get(uri) : http.get(uri)).timeout(const Duration(seconds: 4));
 
         if (vpsRes.statusCode == 200) {
           final data = json.decode(utf8.decode(vpsRes.bodyBytes));
-          if (data is Map<String, dynamic> && (data['version'] != null || data['tag_name'] != null)) {
-            return UpdateInfo.fromJson(data, currentVersion, currentBuild: currentBuild);
+          if (data is Map && (data['version'] != null || data['tag_name'] != null)) {
+            return UpdateInfo.fromJson(Map<String, dynamic>.from(data), currentVersion, currentBuild: currentBuild);
           }
         }
       } catch (e) {
@@ -62,14 +61,17 @@ class UpdateService {
       }
 
       // 2. Fallback to GitHub Releases API
-      final ghRes = await http.get(
-        Uri.parse(_fallbackGitHubApi),
-        headers: {'User-Agent': 'VolPiMedia-App'},
-      ).timeout(const Duration(seconds: 6));
+      final ghUri = Uri.parse(_fallbackGitHubApi);
+      final ghRes = await (client != null
+              ? client.get(ghUri, headers: {'User-Agent': 'VolPiMedia-App'})
+              : http.get(ghUri, headers: {'User-Agent': 'VolPiMedia-App'}))
+          .timeout(const Duration(seconds: 6));
 
       if (ghRes.statusCode == 200) {
         final data = json.decode(utf8.decode(ghRes.bodyBytes));
-        return UpdateInfo.fromJson(data, currentVersion, currentBuild: currentBuild);
+        if (data is Map) {
+          return UpdateInfo.fromJson(Map<String, dynamic>.from(data), currentVersion, currentBuild: currentBuild);
+        }
       }
     } catch (e) {
       debugPrint('Update check error: $e');
@@ -79,12 +81,23 @@ class UpdateService {
 
   static String? lastInstallError;
 
+  static Future<void> _safeDelete(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
+  }
+
   /// Downloads APK and launches Android Native Package Installer
   static Future<bool> downloadAndInstallApk({
     required String downloadUrl,
     required Function(double progress, int receivedBytes, int totalBytes) onProgress,
   }) async {
-    _isDownloadCancelled = false;
+    final int sessionId = ++_downloadSessionId;
+    try {
+      _activeDownloadClient?.close();
+    } catch (_) {}
     lastInstallError = null;
     if (downloadUrl.trim().isEmpty) {
       lastInstallError = 'Không tìm thấy đường dẫn tải APK.';
@@ -92,19 +105,23 @@ class UpdateService {
     }
 
     http.Client? client;
+    File? targetFile;
     try {
       final tempDir = await getTemporaryDirectory();
       final filePath = '${tempDir.path}/VolPi-Media-Update.apk';
       final file = File(filePath);
+      targetFile = file;
 
-      if (await file.exists()) {
-        await file.delete();
-      }
+      await _safeDelete(file);
 
       client = http.Client();
       _activeDownloadClient = client;
       final request = http.Request('GET', Uri.parse(downloadUrl.trim()));
       final response = await client.send(request).timeout(const Duration(seconds: 20));
+
+      if (sessionId != _downloadSessionId) {
+        return false;
+      }
 
       if (response.statusCode != 200) {
         debugPrint('Download APK HTTP status error: ${response.statusCode}');
@@ -114,17 +131,20 @@ class UpdateService {
 
       final totalBytes = response.contentLength ?? 0;
       int receivedBytes = 0;
+      int lastNotifyMs = 0;
       final sink = file.openWrite();
 
       try {
         await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
-          if (_isDownloadCancelled) {
+          if (sessionId != _downloadSessionId) {
             break;
           }
           sink.add(chunk);
           receivedBytes += chunk.length;
-          if (totalBytes > 0) {
-            final progress = receivedBytes / totalBytes;
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (nowMs - lastNotifyMs >= 100 || (totalBytes > 0 && receivedBytes >= totalBytes)) {
+            lastNotifyMs = nowMs;
+            final progress = totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
             onProgress(progress, receivedBytes, totalBytes);
           }
         }
@@ -133,18 +153,15 @@ class UpdateService {
         await sink.close();
       }
 
-      if (_isDownloadCancelled) {
-        if (await file.exists()) {
-          try {
-            await file.delete();
-          } catch (_) {}
-        }
+      if (sessionId != _downloadSessionId) {
+        await _safeDelete(file);
         return false;
       }
 
-      if (totalBytes > 0 && receivedBytes < totalBytes) {
+      if (receivedBytes < 100000 || (totalBytes > 0 && receivedBytes < totalBytes)) {
         debugPrint('Download APK incomplete: $receivedBytes of $totalBytes');
-        lastInstallError = 'Tải APK bị gián đoạn trước khi hoàn tất.';
+        await _safeDelete(file);
+        lastInstallError = 'Tải APK bị gián đoạn hoặc file chưa hoàn chỉnh.';
         return false;
       }
 
@@ -165,6 +182,9 @@ class UpdateService {
 
       return true;
     } catch (e) {
+      if (targetFile != null) {
+        await _safeDelete(targetFile);
+      }
       debugPrint('Download/Install APK error: $e');
       lastInstallError = 'Kết nối bị gián đoạn khi tải APK: $e';
       return false;

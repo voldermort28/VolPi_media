@@ -119,7 +119,17 @@ class WatchHistoryItem {
       category: json['category']?.toString() ?? 'anime',
       episode: (json['episode'] as num?)?.toInt() ?? 0,
       season: (json['season'] as num?)?.toInt() ?? 0,
-      updatedAt: json['updatedAt']?.toString() ?? DateTime.now().toIso8601String(),
+      updatedAt: json['updatedAt']?.toString() ?? DateTime.now().toUtc().toIso8601String(),
     );
+  }
+
+  /// So sánh chuẩn 2 chuỗi ISO-8601 theo UTC epoch ms (chống xung đột giữa chuỗi UTC '...Z' và giờ local '+7h')
+  static int compareIsoUtc(String a, String b) {
+    final dtA = DateTime.tryParse(a)?.toUtc();
+    final dtB = DateTime.tryParse(b)?.toUtc();
+    if (dtA != null && dtB != null) {
+      return dtA.compareTo(dtB);
+    }
+    return a.compareTo(b);
   }
 }

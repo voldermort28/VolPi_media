@@ -116,6 +116,8 @@ class _PasscodeDialogState extends State<PasscodeDialog> {
   bool _isShakeError = false;
   int _remainingLockSeconds = 0;
   Timer? _lockCountdownTimer;
+  Timer? _verifyTimer;
+  bool _isVerifying = false;
 
   @override
   void initState() {
@@ -126,6 +128,7 @@ class _PasscodeDialogState extends State<PasscodeDialog> {
   @override
   void dispose() {
     _lockCountdownTimer?.cancel();
+    _verifyTimer?.cancel();
     super.dispose();
   }
 
@@ -175,8 +178,9 @@ class _PasscodeDialogState extends State<PasscodeDialog> {
   bool get _isLocked => _remainingLockSeconds > 0 && !widget.isChangePinMode;
 
   void _onNumberPressed(String number) {
-    if (_isLocked) return;
+    if (_isLocked || _isVerifying) return;
     if (_code.length < 4) {
+      _verifyTimer?.cancel();
       setState(() {
         _code += number;
         _errorMessage = null;
@@ -185,15 +189,18 @@ class _PasscodeDialogState extends State<PasscodeDialog> {
 
       if (_code.length == 4) {
         // Hiển thị chấm thứ 4 trong 120ms để người dùng thấy phản hồi rõ ràng
-        Future.delayed(const Duration(milliseconds: 120), () {
-          if (mounted && _code.length == 4) _verifyCode();
+        _verifyTimer = Timer(const Duration(milliseconds: 120), () {
+          if (mounted && _code.length == 4 && !_isVerifying) {
+            _verifyCode();
+          }
         });
       }
     }
   }
 
   void _onBackspace() {
-    if (_isLocked) return;
+    if (_isLocked || _isVerifying) return;
+    _verifyTimer?.cancel();
     if (_code.isNotEmpty) {
       setState(() {
         _code = _code.substring(0, _code.length - 1);
@@ -204,63 +211,69 @@ class _PasscodeDialogState extends State<PasscodeDialog> {
   }
 
   Future<void> _verifyCode() async {
-    if (widget.isChangePinMode) {
-      if (_pendingNewPin == null) {
-        setState(() {
-          _pendingNewPin = _code;
-          _code = '';
-          _errorMessage = null;
-        });
+    if (_isVerifying) return;
+    _isVerifying = true;
+    try {
+      if (widget.isChangePinMode) {
+        if (_pendingNewPin == null) {
+          setState(() {
+            _pendingNewPin = _code;
+            _code = '';
+            _errorMessage = null;
+          });
+          return;
+        }
+        if (_code == _pendingNewPin) {
+          await PasscodeDialog.updatePin(_code);
+          if (!mounted) return;
+          Navigator.of(context).pop();
+          widget.onSuccess();
+        } else {
+          setState(() {
+            _pendingNewPin = null;
+            _code = '';
+            _isShakeError = true;
+            _errorMessage = 'Mã PIN xác nhận không khớp. Vui lòng nhập lại!';
+          });
+        }
         return;
       }
-      if (_code == _pendingNewPin) {
-        await PasscodeDialog.updatePin(_code);
+
+      await PasscodeDialog._loadPinConfig();
+      final computed = PasscodeDialog._hashPin(_code, PasscodeDialog._cachedSalt);
+      if (computed == PasscodeDialog._cachedHash) {
+        PasscodeDialog._failedAttempts = 0;
+        PasscodeDialog._lockedUntil = null;
+        PasscodeDialog._savePinConfig();
         if (!mounted) return;
         Navigator.of(context).pop();
         widget.onSuccess();
       } else {
-        setState(() {
-          _pendingNewPin = null;
-          _code = '';
-          _isShakeError = true;
-          _errorMessage = 'Mã PIN xác nhận không khớp. Vui lòng nhập lại!';
-        });
+        PasscodeDialog._failedAttempts += 1;
+        if (PasscodeDialog._failedAttempts >= PasscodeDialog._maxFailedAttempts) {
+          PasscodeDialog._lockedUntil = DateTime.now().add(
+            const Duration(seconds: PasscodeDialog._cooldownSeconds),
+          );
+          PasscodeDialog._savePinConfig();
+          if (!mounted) return;
+          setState(() {
+            _code = '';
+            _isShakeError = true;
+          });
+          _syncCooldownTimer();
+        } else {
+          final left = PasscodeDialog._maxFailedAttempts - PasscodeDialog._failedAttempts;
+          PasscodeDialog._savePinConfig();
+          if (!mounted) return;
+          setState(() {
+            _isShakeError = true;
+            _errorMessage = 'Mã truy cập không đúng (còn $left lần thử)';
+            _code = '';
+          });
+        }
       }
-      return;
-    }
-
-    await PasscodeDialog._loadPinConfig();
-    final computed = PasscodeDialog._hashPin(_code, PasscodeDialog._cachedSalt);
-    if (computed == PasscodeDialog._cachedHash) {
-      PasscodeDialog._failedAttempts = 0;
-      PasscodeDialog._lockedUntil = null;
-      PasscodeDialog._savePinConfig();
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      widget.onSuccess();
-    } else {
-      PasscodeDialog._failedAttempts += 1;
-      if (PasscodeDialog._failedAttempts >= PasscodeDialog._maxFailedAttempts) {
-        PasscodeDialog._lockedUntil = DateTime.now().add(
-          const Duration(seconds: PasscodeDialog._cooldownSeconds),
-        );
-        PasscodeDialog._savePinConfig();
-        if (!mounted) return;
-        setState(() {
-          _code = '';
-          _isShakeError = true;
-        });
-        _syncCooldownTimer();
-      } else {
-        final left = PasscodeDialog._maxFailedAttempts - PasscodeDialog._failedAttempts;
-        PasscodeDialog._savePinConfig();
-        if (!mounted) return;
-        setState(() {
-          _isShakeError = true;
-          _errorMessage = 'Mã truy cập không đúng (còn $left lần thử)';
-          _code = '';
-        });
-      }
+    } finally {
+      _isVerifying = false;
     }
   }
 
@@ -274,6 +287,8 @@ class _PasscodeDialogState extends State<PasscodeDialog> {
         : 'Nhập mã định danh cá nhân để tiếp tục';
 
     return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent) {
           final key = event.logicalKey;

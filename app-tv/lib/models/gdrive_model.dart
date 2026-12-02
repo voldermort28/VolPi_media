@@ -21,14 +21,14 @@ class GDriveSourceModel {
 
   factory GDriveSourceModel.fromJson(Map<String, dynamic> json) {
     return GDriveSourceModel(
-      id: json['id'] as String? ?? '',
-      name: json['name'] as String? ?? 'Thư mục Google Drive',
-      folderId: json['folderId'] as String? ?? '',
-      url: json['url'] as String? ?? '',
-      enabled: json['enabled'] as bool? ?? true,
-      isPrivate: json['isPrivate'] as bool? ?? false,
-      count: (json['count'] as num?)?.toInt() ?? 0,
-      createdAt: json['createdAt'] as String?,
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'Thư mục Google Drive',
+      folderId: json['folderId']?.toString() ?? '',
+      url: json['url']?.toString() ?? '',
+      enabled: json['enabled'] != false,
+      isPrivate: json['isPrivate'] == true,
+      count: (json['count'] as num?)?.toInt() ?? int.tryParse(json['count']?.toString() ?? '0') ?? 0,
+      createdAt: json['createdAt']?.toString(),
     );
   }
 }
@@ -65,26 +65,27 @@ class GDriveItemModel {
   });
 
   factory GDriveItemModel.fromJson(Map<String, dynamic> json) {
-    final mime = json['mimeType'] as String? ?? '';
-    final nameLower = (json['name'] as String? ?? '').toLowerCase();
+    final mime = json['mimeType']?.toString() ?? '';
+    final nameStr = json['name']?.toString() ?? '';
+    final nameLower = nameStr.toLowerCase();
     final isAud = json['isAudio'] == true ||
         mime.startsWith('audio/') ||
         ['.mp3', '.flac', '.m4a', '.wav', '.aac', '.ogg', '.dsf', '.wma', '.alac'].any((ext) => nameLower.endsWith(ext));
 
     return GDriveItemModel(
-      id: json['id'] as String? ?? '',
-      name: json['name'] as String? ?? '',
-      isFolder: json['isFolder'] as bool? ?? false,
+      id: json['id']?.toString() ?? '',
+      name: nameStr,
+      isFolder: json['isFolder'] == true,
       isAudio: isAud,
-      size: (json['size'] as num?)?.toInt() ?? 0,
-      formattedSize: json['formattedSize'] as String? ?? '',
+      size: (json['size'] as num?)?.toInt() ?? int.tryParse(json['size']?.toString() ?? '0') ?? 0,
+      formattedSize: json['formattedSize']?.toString() ?? '',
       mimeType: mime,
-      thumbnailUrl: json['thumbnailUrl'] as String?,
-      subtitleFileId: json['subtitleFileId'] as String?,
-      subtitleName: json['subtitleName'] as String?,
-      folderId: json['folderId'] as String?,
-      folderName: json['folderName'] as String?,
-      folderPath: json['folderPath'] as String?,
+      thumbnailUrl: json['thumbnailUrl']?.toString(),
+      subtitleFileId: json['subtitleFileId']?.toString(),
+      subtitleName: json['subtitleName']?.toString(),
+      folderId: json['folderId']?.toString(),
+      folderName: json['folderName']?.toString(),
+      folderPath: json['folderPath']?.toString(),
     );
   }
 
@@ -134,34 +135,25 @@ class GDriveFolderContentResult {
     required this.totalItems,
   });
 
+  static List<GDriveItemModel> _parseItemList(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => GDriveItemModel.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
   factory GDriveFolderContentResult.fromJson(Map<String, dynamic> json) {
-    final folderList = (json['folders'] as List?)
-            ?.map((e) => GDriveItemModel.fromJson(e as Map<String, dynamic>))
-            .toList() ??
-        [];
-    final allFolderList = (json['allFolders'] as List?)
-            ?.map((e) => GDriveItemModel.fromJson(e as Map<String, dynamic>))
-            .toList() ??
-        folderList;
-    final videoList = (json['videos'] as List?)
-            ?.map((e) => GDriveItemModel.fromJson(e as Map<String, dynamic>))
-            .toList() ??
-        [];
-    final allVideoList = (json['allVideos'] as List?)
-            ?.map((e) => GDriveItemModel.fromJson(e as Map<String, dynamic>))
-            .toList() ??
-        videoList;
-    final audioList = (json['audios'] as List?)
-            ?.map((e) => GDriveItemModel.fromJson(e as Map<String, dynamic>))
-            .toList() ??
-        [];
-    final allAudioList = (json['allAudios'] as List?)
-            ?.map((e) => GDriveItemModel.fromJson(e as Map<String, dynamic>))
-            .toList() ??
-        audioList;
+    final folderList = _parseItemList(json['folders']);
+    final videoList = _parseItemList(json['videos']);
+    final audioList = _parseItemList(json['audios']);
+    // App TV chỉ dùng danh sách trực tiếp (folders/videos/audios); tham chiếu cùng list để tiết kiệm 50% RAM
+    final allFolderList = json['allFolders'] is List ? _parseItemList(json['allFolders']) : folderList;
+    final allVideoList = json['allVideos'] is List ? _parseItemList(json['allVideos']) : videoList;
+    final allAudioList = json['allAudios'] is List ? _parseItemList(json['allAudios']) : audioList;
 
     return GDriveFolderContentResult(
-      folderId: json['folderId'] as String? ?? '',
+      folderId: json['folderId']?.toString() ?? '',
       folders: folderList,
       allFolders: allFolderList,
       videos: videoList,
@@ -179,11 +171,8 @@ class GDriveFolderContentResult {
     return {
       'folderId': folderId,
       'folders': folders.map((e) => e.toJson()).toList(),
-      'allFolders': allFolders.map((e) => e.toJson()).toList(),
       'videos': videos.map((e) => e.toJson()).toList(),
-      'allVideos': allVideos.map((e) => e.toJson()).toList(),
       'audios': audios.map((e) => e.toJson()).toList(),
-      'allAudios': allAudios.map((e) => e.toJson()).toList(),
       'totalVideos': totalVideos,
       'totalAudios': totalAudios,
       'totalFolders': totalFolders,

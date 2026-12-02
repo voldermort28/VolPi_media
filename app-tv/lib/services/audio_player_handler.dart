@@ -45,9 +45,11 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   }
 
   AudioPlayer? _playerInstance;
+  final List<StreamSubscription<dynamic>> _playerSubs = [];
   int _currentIndex = -1;
   int _loadGeneration = 0;
   bool _handledCompletionForCurrentLoad = false;
+  Duration _lastReportedBuffered = Duration.zero;
 
   final ValueNotifier<bool> shuffleEnabledNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> repeatOneNotifier = ValueNotifier<bool>(false);
@@ -80,20 +82,34 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     repeatOneNotifier.value = !repeatOneNotifier.value;
   }
 
-  /// Tạm dừng nhạc nền an toàn nếu đang phát (gọi khi mở VideoPlayerScreen)
+  /// Tạm dừng nhạc nền an toàn ngay cả khi bài hát đang trong quá trình tải (ngăn nhạc đè lên Video)
   Future<void> pauseIfPlaying() async {
-    if (_playerInstance != null && _playerInstance!.playing) {
+    _loadGeneration++; // Hủy mọi tác vụ setAudioSource đang chạy dở để không tự play sau 2 giây
+    final p = _playerInstance;
+    if (p != null) {
       try {
-        await _playerInstance!.pause();
+        await p.pause();
       } catch (_) {}
     }
   }
 
   VolPiAudioHandler._internal();
 
+  void _cancelPlayerSubs() {
+    for (final sub in _playerSubs) {
+      try {
+        sub.cancel();
+      } catch (_) {}
+    }
+    _playerSubs.clear();
+  }
+
   void _initStreams(AudioPlayer audioPlayer) {
+    _cancelPlayerSubs();
+    _lastReportedBuffered = Duration.zero;
+
     // 1. Broadcast playback state to OS (Lockscreen, Notification, Dynamic Island)
-    audioPlayer.playbackEventStream.listen((PlaybackEvent event) {
+    _playerSubs.add(audioPlayer.playbackEventStream.listen((PlaybackEvent event) {
       final playing = audioPlayer.playing;
       playbackState.add(
         playbackState.value.copyWith(
@@ -123,27 +139,31 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
           queueIndex: _currentIndex,
         ),
       );
-    });
+    }));
 
     // 2. Broadcast duration updates
-    audioPlayer.durationStream.listen((duration) {
+    _playerSubs.add(audioPlayer.durationStream.listen((duration) {
       if (duration != null && mediaItem.value != null) {
         mediaItem.add(mediaItem.value!.copyWith(duration: duration));
       }
-    });
+    }));
 
-    // 2b. Broadcast live buffered position updates (keeping current playback position fresh)
-    audioPlayer.bufferedPositionStream.listen((buffered) {
+    // 2b. Throttle buffered position updates (mỗi >= 3s) để tránh bão rebuild MiniPlayer & danh sách nhạc trên TV yếu
+    _playerSubs.add(audioPlayer.bufferedPositionStream.listen((buffered) {
+      if ((buffered - _lastReportedBuffered).abs() < const Duration(seconds: 3)) {
+        return;
+      }
+      _lastReportedBuffered = buffered;
       playbackState.add(
         playbackState.value.copyWith(
           updatePosition: audioPlayer.position,
           bufferedPosition: buffered,
         ),
       );
-    });
+    }));
 
     // 3. Auto-play next track when track completes (deduplicated per track load)
-    audioPlayer.playerStateStream.listen((state) {
+    _playerSubs.add(audioPlayer.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.completed) {
         if (!_handledCompletionForCurrentLoad) {
           _handledCompletionForCurrentLoad = true;
@@ -156,13 +176,14 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       } else if (state.processingState == ProcessingState.ready) {
         _handledCompletionForCurrentLoad = false;
       }
-    });
+    }));
   }
 
   Future<void> _replayCurrent() async {
     try {
       await _player.seek(Duration.zero);
-      await _player.play();
+      // Không await _player.play() vì just_audio.play() chỉ hoàn tất khi bài kết thúc/pause
+      unawaited(_player.play().catchError((_) {}));
     } catch (e) {
       debugPrint('[VolPiAudioHandler] Replay error: $e');
     }
@@ -180,6 +201,7 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     if (_currentIndex < 0 || _currentIndex >= queue.value.length) return;
     final int gen = ++_loadGeneration;
     _handledCompletionForCurrentLoad = false;
+    _lastReportedBuffered = Duration.zero;
     final item = queue.value[_currentIndex];
     mediaItem.add(item);
 
@@ -203,7 +225,7 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
         ),
       );
       if (gen != _loadGeneration) return;
-      await _player.play();
+      unawaited(_player.play().catchError((_) {}));
     } catch (e) {
       debugPrint('[VolPiAudioHandler] Error loading track: $e');
       if (gen == _loadGeneration) {
@@ -218,13 +240,19 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   }
 
   @override
-  Future<void> play() => _player.play();
+  Future<void> play() async {
+    unawaited(_player.play().catchError((_) {}));
+  }
 
   @override
-  Future<void> pause() => _player.pause();
+  Future<void> pause() async {
+    await _playerInstance?.pause();
+  }
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    await _playerInstance?.seek(position);
+  }
 
   @override
   Future<void> skipToNext() async {
@@ -243,22 +271,22 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       _currentIndex++;
       await _playCurrent();
     } else {
-      await _player.seek(Duration.zero);
-      await _player.pause();
+      await _playerInstance?.seek(Duration.zero);
+      await _playerInstance?.pause();
     }
   }
 
   @override
   Future<void> skipToPrevious() async {
-    if (_player.position.inSeconds > 3) {
-      await _player.seek(Duration.zero);
+    if ((_playerInstance?.position.inSeconds ?? 0) > 3) {
+      await _playerInstance?.seek(Duration.zero);
       return;
     }
     if (_currentIndex > 0) {
       _currentIndex--;
       await _playCurrent();
     } else {
-      await _player.seek(Duration.zero);
+      await _playerInstance?.seek(Duration.zero);
     }
   }
 
@@ -270,10 +298,18 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     }
   }
 
-  /// Dừng hẳn nhạc và ẩn MiniPlayer
+  /// Dừng hẳn nhạc, ẩn MiniPlayer và giải phóng hoàn toàn native ExoPlayer khỏi RAM Android TV
   Future<void> stopAndClear() async {
     _loadGeneration++;
-    await _playerInstance?.stop();
+    _cancelPlayerSubs();
+    final old = _playerInstance;
+    _playerInstance = null;
+    if (old != null) {
+      try {
+        await old.stop();
+        await old.dispose();
+      } catch (_) {}
+    }
     mediaItem.add(null);
     playbackState.add(
       playbackState.value.copyWith(
@@ -290,6 +326,12 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   }
 
   void dispose() {
-    _playerInstance?.dispose();
+    _loadGeneration++;
+    _cancelPlayerSubs();
+    final old = _playerInstance;
+    _playerInstance = null;
+    old?.dispose();
+    shuffleEnabledNotifier.dispose();
+    repeatOneNotifier.dispose();
   }
 }
