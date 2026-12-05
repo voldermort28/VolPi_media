@@ -53,6 +53,7 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
 
   final ValueNotifier<bool> shuffleEnabledNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> repeatOneNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<String?> lastErrorNotifier = ValueNotifier<String?>(null);
   final Random _rng = Random();
 
   AudioPlayer get _player {
@@ -139,6 +140,9 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
           queueIndex: _currentIndex,
         ),
       );
+    }, onError: (Object e, StackTrace st) {
+      debugPrint('[VolPiAudioHandler] Playback stream error: $e');
+      _reportError(e, mediaItem.value?.title);
     }));
 
     // 2. Broadcast duration updates
@@ -197,11 +201,37 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     await _playCurrent();
   }
 
+  String _formatFriendlyError(Object e, String? trackTitle) {
+    final msg = e.toString().toLowerCase();
+    final name = (trackTitle != null && trackTitle.isNotEmpty) ? '"$trackTitle"' : 'bài hát này';
+    if (msg.contains('422') || msg.contains('416') || msg.contains('empty_file')) {
+      return 'Không thể phát $name: file trên Google Drive bị rỗng (0 byte).';
+    }
+    if (msg.contains('403')) {
+      return 'Không thể phát $name: chưa có quyền truy cập file (403).';
+    }
+    if (msg.contains('429') || msg.contains('quota')) {
+      return 'Google Drive giới hạn lượt tải (429). Vui lòng kiểm tra kết nối OAuth.';
+    }
+    if (msg.contains('timeout') || msg.contains('socket')) {
+      return 'Quá thời gian tải $name. Vui lòng thử lại.';
+    }
+    return 'Không thể phát $name. Định dạng không hỗ trợ hoặc lỗi kết nối.';
+  }
+
+  void _reportError(Object e, String? trackTitle) {
+    final friendly = _formatFriendlyError(e, trackTitle);
+    // Force notification even if same error text repeats
+    lastErrorNotifier.value = null;
+    lastErrorNotifier.value = friendly;
+  }
+
   Future<void> _playCurrent() async {
     if (_currentIndex < 0 || _currentIndex >= queue.value.length) return;
     final int gen = ++_loadGeneration;
     _handledCompletionForCurrentLoad = false;
     _lastReportedBuffered = Duration.zero;
+    lastErrorNotifier.value = null;
     final item = queue.value[_currentIndex];
     mediaItem.add(item);
 
@@ -229,6 +259,7 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     } catch (e) {
       debugPrint('[VolPiAudioHandler] Error loading track: $e');
       if (gen == _loadGeneration) {
+        _reportError(e, item.title);
         playbackState.add(
           playbackState.value.copyWith(
             processingState: AudioProcessingState.idle,
@@ -333,5 +364,6 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     old?.dispose();
     shuffleEnabledNotifier.dispose();
     repeatOneNotifier.dispose();
+    lastErrorNotifier.dispose();
   }
 }

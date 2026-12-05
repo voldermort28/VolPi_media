@@ -99,11 +99,35 @@ class MusicScreenState extends State<MusicScreen> {
       }
     });
 
+    handler.lastErrorNotifier.addListener(_onAudioError);
+
     _loadSources();
+  }
+
+  void _onAudioError() {
+    final err = VolPiAudioHandler.instance.lastErrorNotifier.value;
+    if (!mounted || err == null || err.isEmpty) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.error_outline_rounded, color: Colors.amber, size: 18),
+              const SizedBox(width: 8),
+              Expanded(child: Text(err, style: const TextStyle(color: Colors.white, fontSize: 12))),
+            ],
+          ),
+          backgroundColor: const Color(0xFF1E293B),
+          duration: const Duration(seconds: 4),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   @override
   void dispose() {
+    VolPiAudioHandler.instance.lastErrorNotifier.removeListener(_onAudioError);
     _mediaItemSub?.cancel();
     _playbackStateSub?.cancel();
     _firstCardFocusNode.dispose();
@@ -1250,7 +1274,7 @@ class MusicScreenState extends State<MusicScreen> {
   }
 
   String _parseAudioExt(String fileName) {
-    const validExts = {'FLAC', 'MP3', 'M4A', 'WAV', 'AAC', 'OGG', 'OPUS', 'WMA', 'ALAC', 'AIFF'};
+    const validExts = {'FLAC', 'MP3', 'M4A', 'WAV', 'AAC', 'OGG', 'OPUS', 'WMA', 'ALAC', 'AIFF', 'AIF', 'DSF', 'DFF', 'APE', 'WV'};
     final dotIdx = fileName.lastIndexOf('.');
     if (dotIdx > 0 && dotIdx < fileName.length - 1) {
       final candidate = fileName.substring(dotIdx + 1).trim().toUpperCase();
@@ -1361,13 +1385,17 @@ class MusicScreenState extends State<MusicScreen> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                           decoration: BoxDecoration(
-                            color: ext == 'FLAC' ? const Color(0xFF0284C7).withOpacity(0.2) : Colors.white10,
+                            color: (ext == 'FLAC' || ext == 'DSF' || ext == 'DFF')
+                                ? const Color(0xFF0284C7).withOpacity(0.2)
+                                : Colors.white10,
                             borderRadius: BorderRadius.circular(3),
                           ),
                           child: Text(
                             ext,
                             style: TextStyle(
-                              color: ext == 'FLAC' ? const Color(0xFF38BDF8) : Colors.white60,
+                              color: (ext == 'FLAC' || ext == 'DSF' || ext == 'DFF')
+                                  ? const Color(0xFF38BDF8)
+                                  : Colors.white60,
                               fontSize: 9,
                               fontWeight: FontWeight.bold,
                             ),

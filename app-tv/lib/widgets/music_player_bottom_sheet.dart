@@ -24,7 +24,7 @@ class MusicPlayerBottomSheet extends StatefulWidget {
 }
 
 class _MusicPlayerBottomSheetState extends State<MusicPlayerBottomSheet> with SingleTickerProviderStateMixin {
-  static final RegExp _extRe = RegExp(r'\.(flac|mp3|m4a|wav|aac|ogg|opus|wma|alac)$', caseSensitive: false);
+  static final RegExp _extRe = RegExp(r'\.(flac|mp3|m4a|wav|aac|ogg|opus|wma|alac|dsf|dff|ape|wv|aiff|aif)$', caseSensitive: false);
   static final bool _animateVinyl = kIsWeb || !Platform.isAndroid;
 
   AnimationController? _vinylController;

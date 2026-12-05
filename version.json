@@ -1,10 +1,10 @@
 {
-  "version": "2.2.61",
-  "build": 127,
-  "tag_name": "v2.2.61",
-  "changelog": "• VolPi Media v2.2.61 (Tối Ưu Toàn Diện Cho Android TV Cấu Hình Yếu & Vá Sạch Lỗi Xung Đột):\n- Video Player & Âm thanh: Tuần tự hóa việc giải phóng MediaCodec khi chuyển tập/kênh (chống sập/màn hình đen trên TV 1–2GB RAM), chặn dứt điểm nhạc nền phát đè lên video, sửa rò rỉ Wakelock khi chuyển tập hoặc nền, giới hạn 60 kênh lân cận + ảo hóa danh sách kênh IPTV tránh OOM/đơ máy.\n- Tối ưu RAM, CPU & GPU cho TV yếu: Đưa toàn bộ giải mã JSON lớn sang isolate (compute), thêm nén gzip + cắt ~70% dữ liệu thừa Google Drive, ảo hóa ListView.builder cho Trang chủ & Anime, gỡ bỏ hiệu ứng saveLayer/blur nặng ở Sidebar và trình phát nhạc, xả cache ảnh + tab nền tự động khi hệ thống báo thiếu RAM, lọc bỏ ABI x86_64 giúp APK gọn nhẹ hơn ~30%.\n- Sửa xung đột điều khiển D-Pad & UI: Chặn click ảo khi đóng dialog, sửa tràn màn hình 720p ở Sidebar/Music Sheet/Khu bí mật, thêm chế độ tìm kiếm an toàn không kẹt bàn phím TV, giữ đúng focus thẻ đầu tiên.\n- Đồng bộ & Múi giờ Việt Nam (GMT+7): Sửa lỗi mất trận khung giờ 00:00–06:59 trên server UTC, đồng bộ ngưỡng nghỉ giữa giờ ở IPTV, chặn rò rỉ yêu thích bí mật ra trang chủ, chống phục hồi mục đã xóa khi đồng bộ nhiều thiết bị.",
+  "version": "2.2.62",
+  "build": 128,
+  "tag_name": "v2.2.62",
+  "changelog": "• VolPi Media v2.2.62 (Sửa Toàn Diện Lỗi Nghe Nhạc Google Drive):\n- Sửa lỗi FFmpeg tạo header ID3 bị hỏng (size=0) khiến phần lớn file FLAC có ảnh bìa không phát được trên Android/Android TV.\n- Chuyển mã & phát trực tiếp thời gian thực (~1–2 giây bắt đầu phát) thay vì chờ convert xong cả bài, khắc phục dứt điểm lỗi timeout 8 giây với các bài FLAC/Hi-Res dung lượng lớn.\n- Hỗ trợ phát định dạng Sony Hi-Res DSD (.dsf/.dff) và nhạc Apple Lossless (.m4a ALAC) trên Android/Android TV.\n- Mở rộng allowlist thư mục con sâu (hết lỗi 403 khi mở album lồng nhiều tầng như Bức Tường, The Piano, Ca Sĩ Mặt Nạ).\n- Lọc bỏ file playlist (.m3u), lời bài hát (.lrc) và file 0 byte rỗng; hiển thị thông báo lỗi rõ ràng khi phát nhạc.",
   "apkUrl": "https://stremio.laboon.vn/download/VolPi-Media-AndroidTV.apk",
   "ipaUrl": "https://stremio.laboon.vn/download/VolPi-Media-iOS.ipa",
   "macosUrl": "https://stremio.laboon.vn/download/VolPi-Media-macOS.zip",
-  "published_at": "2026-12-02T20:11:00Z"
+  "published_at": "2026-12-05T17:18:00Z"
 }

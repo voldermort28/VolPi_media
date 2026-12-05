@@ -902,7 +902,15 @@ class ApiService {
   /// Get direct stream URL with Range (HTTP 206) proxy support
   String getGDriveStreamUrl(String fileId, {String? fileName}) {
     if (fileName != null && fileName.trim().isNotEmpty) {
-      final safeName = Uri.encodeComponent(fileName.trim());
+      final trimmed = fileName.trim();
+      final safeName = Uri.encodeComponent(trimmed);
+      final lower = trimmed.toLowerCase();
+      // For formats always transcoded to MP3 by server, expose .mp3 extension so Apple AVPlayer
+      // never rejects unknown extensions (like .dsf/.ape/.wma) prior to HTTP Content-Type inspection.
+      const transcodedExts = ['.dsf', '.dff', '.ape', '.wma', '.wv', '.aif', '.aiff'];
+      if (transcodedExts.any((ext) => lower.endsWith(ext))) {
+        return '$baseUrl/api/gdrive/stream/$fileId/$safeName.mp3?orig=$safeName';
+      }
       return '$baseUrl/api/gdrive/stream/$fileId/$safeName';
     }
     return '$baseUrl/api/gdrive/stream/$fileId';

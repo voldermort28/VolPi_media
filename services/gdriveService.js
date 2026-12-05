@@ -24,7 +24,8 @@ if (!fs.existsSync(INDEX_CACHE_DIR)) {
 }
 
 // Bounded LRU Memory Cache with 10-minute TTL
-const folderCache = new LruTtlCache({ maxEntries: 60 });
+const folderCache = new LruTtlCache({ maxEntries: 120 });
+const m4aCodecCache = new LruTtlCache({ maxEntries: 500 });
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 function isValidDriveId(id) {
@@ -69,60 +70,146 @@ function pruneAudioCacheDir() {
   } catch (_) {}
 }
 
-function getAllConfiguredSourceIndexes() {
+// Dynamic allowlist populated from enabled configured root sources and their reachable subfolder indexes
+const dynamicAllowedFolders = new Set();
+const dynamicAllowedFiles = new Map(); // fileId -> { name, size }
+let allowlistHydratedAt = 0;
+
+function resetAllowlistCache() {
+  dynamicAllowedFolders.clear();
+  dynamicAllowedFiles.clear();
+  allowlistHydratedAt = 0;
+}
+
+function registerIndexInAllowlist(data) {
+  if (!data || typeof data !== 'object') return;
+  if (isValidDriveId(data.folderId)) {
+    dynamicAllowedFolders.add(data.folderId);
+  }
+  const addFolderList = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const f of arr) {
+      if (f && isValidDriveId(f.id)) dynamicAllowedFolders.add(f.id);
+    }
+  };
+  const addFileList = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (!item || !isValidDriveId(item.id)) continue;
+      dynamicAllowedFiles.set(item.id, {
+        name: item.name || '',
+        size: parseInt(item.size || 0, 10) || 0,
+      });
+      if (isValidDriveId(item.subtitleFileId)) {
+        dynamicAllowedFiles.set(item.subtitleFileId, {
+          name: item.subtitleName || '',
+          size: 0,
+        });
+      }
+      if (Array.isArray(item.subtitles)) {
+        for (const s of item.subtitles) {
+          if (s && isValidDriveId(s.id)) {
+            dynamicAllowedFiles.set(s.id, { name: s.name || '', size: 0 });
+          }
+        }
+      }
+    }
+  };
+
+  if (data.subfolderMeta && typeof data.subfolderMeta === 'object') {
+    for (const fid of Object.keys(data.subfolderMeta)) {
+      if (isValidDriveId(fid)) dynamicAllowedFolders.add(fid);
+    }
+  }
+  addFolderList(data.folders);
+  addFolderList(data.allFolders);
+  addFileList(data.videos);
+  addFileList(data.allVideos);
+  addFileList(data.audios);
+  addFileList(data.allAudios);
+  addFileList(data.subtitles);
+
+  if (data.subfolderItems && typeof data.subfolderItems === 'object') {
+    for (const sub of Object.values(data.subfolderItems)) {
+      if (!sub) continue;
+      addFolderList(sub.folders);
+      addFileList(sub.videos);
+      addFileList(sub.audios);
+      addFileList(sub.subtitles);
+    }
+  }
+}
+
+function hydrateAllowlistFromDisk() {
   const cfg = loadConfig();
   const enabledSources = (cfg.sources || []).filter((s) => s && s.enabled !== false && s.folderId);
-  const indexes = [];
+  const visited = new Set();
+  const queue = [];
+
   for (const src of enabledSources) {
     const srcId = extractFolderId(src.folderId) || src.folderId;
-    if (!isValidDriveId(srcId)) continue;
-    const cacheKey = `folder_rec_${srcId}`;
+    if (isValidDriveId(srcId)) {
+      dynamicAllowedFolders.add(srcId);
+      queue.push(srcId);
+    }
+  }
+
+  // BFS through disk/memory indexes reachable from enabled configured root sources
+  while (queue.length > 0 && visited.size < 1500) {
+    const fid = queue.shift();
+    if (visited.has(fid)) continue;
+    visited.add(fid);
+
+    const cacheKey = `folder_rec_${fid}`;
     let data = folderCache.get(cacheKey)?.data;
     if (!data) {
-      data = loadDiskIndex(srcId);
+      data = loadDiskIndex(fid);
       if (data) {
         folderCache.set(cacheKey, { time: data.timestamp || Date.now(), data });
       }
     }
-    indexes.push({ srcId, data });
+    if (!data) continue;
+
+    registerIndexInAllowlist(data);
+
+    // Enqueue any child folders that might have their own disk index file
+    const enqueueList = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const f of arr) {
+        if (f && isValidDriveId(f.id) && !visited.has(f.id)) {
+          const diskPath = path.join(INDEX_CACHE_DIR, `folder_${f.id}.json`);
+          if (folderCache.has(`folder_rec_${f.id}`) || fs.existsSync(diskPath)) {
+            queue.push(f.id);
+          }
+        }
+      }
+    };
+    enqueueList(data.folders);
+    enqueueList(data.allFolders);
   }
-  return indexes;
+
+  allowlistHydratedAt = Date.now();
 }
 
 function isAllowedFolderId(folderId) {
   if (!isValidDriveId(folderId)) return false;
-  const indexes = getAllConfiguredSourceIndexes();
-  for (const { srcId, data } of indexes) {
-    if (srcId === folderId) return true;
-    if (data) {
-      if (data.subfolderMeta && Object.prototype.hasOwnProperty.call(data.subfolderMeta, folderId)) return true;
-      if (Array.isArray(data.allFolders) && data.allFolders.some((f) => f && f.id === folderId)) return true;
-      if (Array.isArray(data.folders) && data.folders.some((f) => f && f.id === folderId)) return true;
-    }
-  }
-  return false;
+  if (dynamicAllowedFolders.has(folderId)) return true;
+  // Re-hydrate from configured sources & reachable disk indexes (e.g. after restart or newly added source)
+  hydrateAllowlistFromDisk();
+  return dynamicAllowedFolders.has(folderId);
 }
 
 function isAllowedFileId(fileId) {
   if (!isValidDriveId(fileId)) return false;
-  const indexes = getAllConfiguredSourceIndexes();
-  for (const { data } of indexes) {
-    if (!data) continue;
-    if (Array.isArray(data.allVideos) && data.allVideos.some((v) => v && v.id === fileId)) return true;
-    if (Array.isArray(data.allAudios) && data.allAudios.some((a) => a && a.id === fileId)) return true;
-    if (Array.isArray(data.videos) && data.videos.some((v) => v && v.id === fileId)) return true;
-    if (Array.isArray(data.audios) && data.audios.some((a) => a && a.id === fileId)) return true;
-    if (Array.isArray(data.subtitles) && data.subtitles.some((s) => s && s.id === fileId)) return true;
-    if (data.subfolderItems && typeof data.subfolderItems === 'object') {
-      for (const sub of Object.values(data.subfolderItems)) {
-        if (!sub) continue;
-        if (Array.isArray(sub.videos) && sub.videos.some((v) => v && (v.id === fileId || (Array.isArray(v.subtitles) && v.subtitles.some((s) => s && s.id === fileId))))) return true;
-        if (Array.isArray(sub.audios) && sub.audios.some((a) => a && a.id === fileId)) return true;
-      }
-    }
-    if (Array.isArray(data.allVideos) && data.allVideos.some((v) => Array.isArray(v?.subtitles) && v.subtitles.some((s) => s && s.id === fileId))) return true;
-  }
-  return false;
+  if (dynamicAllowedFiles.has(fileId)) return true;
+  hydrateAllowlistFromDisk();
+  return dynamicAllowedFiles.has(fileId);
+}
+
+function getKnownFileMeta(fileId) {
+  if (dynamicAllowedFiles.has(fileId)) return dynamicAllowedFiles.get(fileId);
+  hydrateAllowlistFromDisk();
+  return dynamicAllowedFiles.get(fileId) || null;
 }
 
 function loadConfig() {
@@ -214,21 +301,40 @@ function formatBytes(bytes) {
  * Check if file is a video by extension or mimeType
  */
 const VIDEO_EXTENSIONS = ['.mp4', '.mkv', '.webm', '.avi', '.mov', '.ts', '.m4v', '.flv'];
-const AUDIO_EXTENSIONS = ['.flac', '.mp3', '.m4a', '.wav', '.aac', '.ogg', '.dsf', '.wma', '.alac', '.ape', '.opus'];
+const AUDIO_EXTENSIONS = ['.flac', '.mp3', '.m4a', '.wav', '.aac', '.ogg', '.dsf', '.dff', '.wma', '.alac', '.ape', '.opus', '.wv', '.aif', '.aiff'];
+const NON_AUDIO_EXTENSIONS = [
+  '.m3u', '.m3u8', '.pls', '.cue', '.lrc', '.txt', '.log', '.nfo', '.sfv', '.md5',
+  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.pdf', '.rar', '.zip', '.7z',
+  '.iso', '.srt', '.vtt', '.ass', '.db', '.ini', '.accurip',
+];
 const SUBTITLE_EXTENSIONS = ['.srt', '.vtt', '.ass'];
 
+function isEmptyFile(f) {
+  return (
+    f &&
+    f.size !== undefined &&
+    f.size !== null &&
+    String(f.size).trim() !== '' &&
+    parseInt(f.size, 10) === 0
+  );
+}
+
 function isVideoFile(name, mimeType = '') {
+  const lower = (name || '').toLowerCase().trim();
+  if (lower && NON_AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext))) return false;
   if (mimeType && mimeType.startsWith('video/')) return true;
-  if (!name) return false;
-  const lower = name.toLowerCase();
+  if (!lower) return false;
   return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
 function isAudioFile(name, mimeType = '') {
-  if (mimeType && mimeType.startsWith('audio/')) return true;
-  if (!name) return false;
-  const lower = name.toLowerCase();
-  return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+  const lower = (name || '').toLowerCase().trim();
+  if (lower && NON_AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext))) return false;
+  const mime = (mimeType || '').toLowerCase();
+  if (mime.includes('mpegurl') || mime.includes('x-scpls') || mime.includes('x-cue')) return false;
+  if (lower && AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext))) return true;
+  if (mime.startsWith('audio/')) return true;
+  return false;
 }
 
 function isSubtitleFile(name, mimeType = '') {
@@ -482,6 +588,7 @@ function deleteSource(id) {
 
   if (cfg.sources.length !== initialLen) {
     saveConfig(cfg);
+    resetAllowlistCache();
   }
   return { success: true };
 }
@@ -495,6 +602,7 @@ function toggleSource(id, enabled) {
 
   source.enabled = enabled !== false;
   saveConfig(cfg);
+  resetAllowlistCache();
   return { success: true, source };
 }
 
@@ -720,6 +828,7 @@ async function scanFolderIncremental(cleanId, previousIndex = null, accessToken 
         folderPath: f.name || '',
       });
     } else if (isVideoFile(f.name, f.mimeType)) {
+      if (isEmptyFile(f)) continue;
       directVideos.push({
         id: f.id,
         name: f.name || 'Video',
@@ -735,6 +844,7 @@ async function scanFolderIncremental(cleanId, previousIndex = null, accessToken 
         subtitleName: null,
       });
     } else if (isAudioFile(f.name, f.mimeType)) {
+      if (isEmptyFile(f)) continue;
       directAudios.push({
         id: f.id,
         name: f.name || 'Audio',
@@ -834,7 +944,7 @@ async function scanFolderIncremental(cleanId, previousIndex = null, accessToken 
               folderPath,
             });
 
-            if (curr.depth < 3 && visited.size < 100) {
+            if (curr.depth < 6 && visited.size < 600) {
               crawlQueue.push({
                 id: f.id,
                 name: f.name || 'Thư mục con',
@@ -844,6 +954,7 @@ async function scanFolderIncremental(cleanId, previousIndex = null, accessToken 
               });
             }
           } else if (isVideoFile(f.name, f.mimeType)) {
+            if (isEmptyFile(f)) continue;
             target.videos.push({
               id: f.id,
               name: f.name || 'Video',
@@ -859,6 +970,7 @@ async function scanFolderIncremental(cleanId, previousIndex = null, accessToken 
               subtitleName: null,
             });
           } else if (isAudioFile(f.name, f.mimeType)) {
+            if (isEmptyFile(f)) continue;
             target.audios.push({
               id: f.id,
               name: f.name || 'Audio',
@@ -976,6 +1088,7 @@ async function getFolderContents(folderId, { forceRefresh = false, maxDepth = 3,
   if (!forceRefresh && folderCache.has(cacheKey)) {
     const entry = folderCache.get(cacheKey);
     if (Date.now() - entry.time < 3 * 60 * 1000) {
+      registerIndexInAllowlist(entry.data);
       return entry.data;
     }
   }
@@ -984,6 +1097,7 @@ async function getFolderContents(folderId, { forceRefresh = false, maxDepth = 3,
   const diskIndex = loadDiskIndex(cleanId);
   if (diskIndex) {
     folderCache.set(cacheKey, { time: diskIndex.timestamp || Date.now(), data: diskIndex });
+    registerIndexInAllowlist(diskIndex);
 
     if (!forceRefresh) {
       // Revalidate in background if older than 3 minutes
@@ -994,6 +1108,7 @@ async function getFolderContents(folderId, { forceRefresh = false, maxDepth = 3,
             const updated = await scanFolderIncremental(cleanId, diskIndex);
             saveDiskIndex(cleanId, updated);
             folderCache.set(cacheKey, { time: Date.now(), data: updated });
+            registerIndexInAllowlist(updated);
           } catch (err) {
             console.warn(`[GDriveService] Background revalidation error for ${cleanId}:`, err.message);
           } finally {
@@ -1011,6 +1126,7 @@ async function getFolderContents(folderId, { forceRefresh = false, maxDepth = 3,
   const updated = await scanFolderIncremental(cleanId, existing);
   saveDiskIndex(cleanId, updated);
   folderCache.set(cacheKey, { time: Date.now(), data: updated });
+  registerIndexInAllowlist(updated);
   return updated;
 }
 
@@ -1028,6 +1144,12 @@ const MIME_BY_EXT = {
   '.opus': 'audio/opus',
   '.wma': 'audio/x-ms-wma',
   '.alac': 'audio/mp4',
+  '.dsf': 'audio/dsf',
+  '.dff': 'audio/dff',
+  '.ape': 'audio/ape',
+  '.wv': 'audio/wavpack',
+  '.aif': 'audio/aiff',
+  '.aiff': 'audio/aiff',
   '.mp4': 'video/mp4',
   '.mkv': 'video/x-matroska',
   '.webm': 'video/webm',
@@ -1036,6 +1158,11 @@ const MIME_BY_EXT = {
   '.ts': 'video/mp2t',
   '.m4v': 'video/mp4',
 };
+
+const ALWAYS_TRANSCODE_AUDIO_EXTS = [
+  '.flac', '.dsf', '.dff', '.ape', '.wma', '.wv', '.aif', '.aiff', '.alac',
+];
+const MAX_CACHEABLE_SOURCE_BYTES = 250 * 1024 * 1024; // Don't cache single 300MB–1.1GB files to avoid wiping 500MB cache
 
 function inferMimeType(filename, rawContentType = '') {
   if (filename) {
@@ -1050,6 +1177,440 @@ function inferMimeType(filename, rawContentType = '') {
     return rawContentType;
   }
   return 'video/mp4';
+}
+
+function buildDriveDownloadRequest(fileId, accessToken, extraHeaders = {}) {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (SmartTV; VolPiMedia/2.2.62)',
+    ...extraHeaders,
+  };
+  let targetUrl = '';
+  if (accessToken) {
+    targetUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`;
+    headers['Authorization'] = `Bearer ${accessToken}`;
+  } else {
+    targetUrl = `https://drive.usercontent.google.com/download?id=${fileId}&export=download&authuser=0&confirm=t`;
+  }
+  return { targetUrl, headers };
+}
+
+/**
+ * Inspect first 16KB of an .m4a file to detect Apple Lossless (ALAC) vs AAC (mp4a).
+ * Android ExoPlayer / Media3 does NOT natively decode ALAC, whereas Apple AVPlayer does.
+ */
+async function detectM4aCodec(fileId, accessToken, knownSize = 0) {
+  const cached = m4aCodecCache.get(fileId);
+  if (cached) return cached;
+
+  try {
+    const { targetUrl, headers } = buildDriveDownloadRequest(fileId, accessToken, {
+      Range: 'bytes=0-16383',
+    });
+    const probeRes = await axios.get(targetUrl, {
+      headers,
+      responseType: 'arraybuffer',
+      timeout: 10000,
+      maxRedirects: 5,
+      validateStatus: (status) => status >= 200 && status < 400,
+    });
+    const buf = Buffer.from(probeRes.data);
+    const latin = buf.toString('latin1');
+    const hasAlac = latin.includes('alac');
+    const hasMp4a = latin.includes('mp4a');
+    const hasMoov = latin.includes('moov');
+
+    let result;
+    if (hasAlac && !hasMp4a) {
+      result = { isAlac: true, fastStart: hasMoov };
+    } else if (hasMp4a) {
+      result = { isAlac: false, fastStart: hasMoov };
+    } else if (!hasMoov && knownSize > 15 * 1024 * 1024) {
+      // moov atom is at end of a large M4A (>15MB) -> likely ALAC; needs seekable HTTP input for FFmpeg
+      result = { isAlac: true, fastStart: false };
+    } else {
+      result = { isAlac: false, fastStart: hasMoov };
+    }
+
+    m4aCodecCache.set(fileId, result);
+    return result;
+  } catch (err) {
+    console.warn(`[GDriveStream] M4A codec probe failed for ${fileId}:`, err.message);
+    return { isAlac: false, fastStart: true };
+  }
+}
+
+function buildFfmpegArgs({ inputSource, accessToken, outputTarget }) {
+  const args = ['-y', '-hide_banner', '-loglevel', 'error'];
+  if (inputSource !== 'pipe:0') {
+    if (accessToken) {
+      args.push('-headers', `Authorization: Bearer ${accessToken}\r\nUser-Agent: Mozilla/5.0 (SmartTV; VolPiMedia/2.2.62)\r\n`);
+    }
+    args.push('-i', inputSource);
+  } else {
+    args.push('-i', 'pipe:0');
+  }
+  args.push(
+    '-vn',
+    '-map', '0:a:0',
+    '-map_metadata', '-1',
+    '-id3v2_version', '0',
+    '-write_xing', '0',
+    '-c:a', 'libmp3lame',
+    '-b:a', '320k',
+    '-ar', '44100',
+    '-ac', '2',
+    '-f', 'mp3',
+    outputTarget
+  );
+  return args;
+}
+
+/**
+ * Full-file transcode to disk cache (used for AppleCoreMedia Range: bytes=0-1 probes
+ * which strictly require HTTP 206 Partial Content + exact Content-Length).
+ */
+async function ensureTranscodedCacheFile(fileId, cachedMp3Path, { useSeekableUrl = false } = {}) {
+  if (fs.existsSync(cachedMp3Path) && fs.statSync(cachedMp3Path).size > 1000) {
+    return true;
+  }
+
+  if (!activeTranscodes.has(fileId)) {
+    const transcodePromise = (async () => {
+      const accessToken = await getValidAccessToken();
+      const { targetUrl, headers } = buildDriveDownloadRequest(fileId, accessToken);
+      const tmpPath = safeCachePath(AUDIO_CACHE_DIR, `${fileId}.${Date.now()}.tmp.mp3`);
+
+      let driveRes = null;
+      if (!useSeekableUrl) {
+        driveRes = await axios.get(targetUrl, {
+          headers,
+          responseType: 'stream',
+          timeout: 30000,
+          maxRedirects: 5,
+          validateStatus: (status) => status >= 200 && status < 400,
+        });
+        const rawCt = (driveRes.headers['content-type'] || '').toLowerCase();
+        if (rawCt.includes('text/html')) {
+          try { driveRes.data.destroy(); } catch (_) {}
+          throw new Error('QUOTA_OR_HTML_RESPONSE');
+        }
+        if (driveRes.headers['content-length'] === '0') {
+          try { driveRes.data.destroy(); } catch (_) {}
+          throw new Error('EMPTY_FILE');
+        }
+      }
+
+      const ffArgs = buildFfmpegArgs({
+        inputSource: useSeekableUrl ? targetUrl : 'pipe:0',
+        accessToken,
+        outputTarget: tmpPath,
+      });
+      const ff = spawn('ffmpeg', ffArgs, { stdio: ['pipe', 'ignore', 'pipe'] });
+      let stderrTail = '';
+      ff.stderr.on('data', (d) => {
+        stderrTail = (stderrTail + d.toString()).slice(-400);
+      });
+
+      const killTimer = setTimeout(() => {
+        try { ff.kill('SIGKILL'); } catch (_) {}
+      }, 5 * 60 * 1000);
+
+      if (driveRes) {
+        driveRes.data.pipe(ff.stdin);
+      }
+
+      return new Promise((resolve, reject) => {
+        const cleanupTmp = () => {
+          clearTimeout(killTimer);
+          try {
+            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+          } catch (_) {}
+        };
+        let settled = false;
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          try { driveRes?.data?.destroy(); } catch (_) {}
+          try { ff.kill('SIGKILL'); } catch (_) {}
+          cleanupTmp();
+          reject(err);
+        };
+        ff.stdin.on('error', () => {});
+        ff.on('error', fail);
+        if (driveRes) driveRes.data.on('error', fail);
+        ff.on('close', (code) => {
+          clearTimeout(killTimer);
+          if (settled) return;
+          settled = true;
+          if (code === 0 && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 1000) {
+            try {
+              fs.renameSync(tmpPath, cachedMp3Path);
+              pruneAudioCacheDir();
+              resolve(true);
+            } catch (renameErr) {
+              cleanupTmp();
+              reject(renameErr);
+            }
+          } else {
+            cleanupTmp();
+            reject(new Error(`FFmpeg exited with code ${code}: ${stderrTail.trim()}`));
+          }
+        });
+      });
+    })();
+
+    activeTranscodes.set(fileId, transcodePromise);
+    transcodePromise
+      .finally(() => {
+        activeTranscodes.delete(fileId);
+      })
+      .catch(() => {});
+  }
+
+  await activeTranscodes.get(fileId);
+  return fs.existsSync(cachedMp3Path) && fs.statSync(cachedMp3Path).size > 1000;
+}
+
+/**
+ * Real-time progressive transcode streaming (TTFB ~1.2–2.3s even for 1.14GB DSF / 500MB FLAC).
+ * Streams pure FF FB 320kbps MP3 directly to client while teeing to disk cache for future instant HTTP 206 seeks.
+ */
+async function streamTranscodedLive(fileId, req, res, cachedMp3Path, { useSeekableUrl = false, knownSize = 0 } = {}) {
+  const accessToken = await getValidAccessToken();
+  const { targetUrl, headers } = buildDriveDownloadRequest(fileId, accessToken);
+
+  let driveRes = null;
+  let sourceSize = knownSize;
+
+  if (!useSeekableUrl) {
+    driveRes = await axios.get(targetUrl, {
+      headers,
+      responseType: 'stream',
+      timeout: 25000,
+      maxRedirects: 5,
+      validateStatus: (status) => status >= 200 && status < 400,
+    });
+
+    const rawCt = (driveRes.headers['content-type'] || '').toLowerCase();
+    if (rawCt.includes('text/html')) {
+      let htmlBody = '';
+      for await (const chunk of driveRes.data) {
+        htmlBody += chunk.toString();
+        if (htmlBody.length > 5000) break;
+      }
+      const isQuota =
+        htmlBody.includes('Quota exceeded') ||
+        htmlBody.includes('Too many users') ||
+        htmlBody.includes("can't view or download") ||
+        htmlBody.includes('không thể xem hoặc tải xuống');
+      if (!res.headersSent) {
+        res.status(isQuota ? 429 : 403).json({
+          error: isQuota
+            ? 'File này đã bị Google Drive giới hạn lượt tải trong 24h (Quota Exceeded).'
+            : 'Google Drive không cho phép phát file này.',
+          code: isQuota ? 'QUOTA_EXCEEDED' : 'STREAM_ERROR',
+        });
+      }
+      return;
+    }
+
+    const cl = parseInt(driveRes.headers['content-length'] || '0', 10);
+    if (driveRes.headers['content-length'] === '0') {
+      try { driveRes.data.destroy(); } catch (_) {}
+      if (!res.headersSent) {
+        res.status(422).json({
+          error: 'File nhạc trên Google Drive bị rỗng (0 byte), không thể phát.',
+          code: 'EMPTY_FILE',
+        });
+      }
+      return;
+    }
+    if (cl > 0) sourceSize = cl;
+  }
+
+  const shouldCache = !activeTranscodes.has(fileId) && (sourceSize === 0 || sourceSize <= MAX_CACHEABLE_SOURCE_BYTES);
+  const tmpPath = shouldCache ? safeCachePath(AUDIO_CACHE_DIR, `${fileId}.${Date.now()}.tmp.mp3`) : null;
+  let cacheStream = tmpPath ? fs.createWriteStream(tmpPath) : null;
+  let cacheBytesWritten = 0;
+
+  let resolveCacheLock = null;
+  if (shouldCache) {
+    const lockPromise = new Promise((r) => { resolveCacheLock = r; });
+    activeTranscodes.set(fileId, lockPromise);
+  }
+
+  const ffArgs = buildFfmpegArgs({
+    inputSource: useSeekableUrl ? targetUrl : 'pipe:0',
+    accessToken,
+    outputTarget: 'pipe:1',
+  });
+  const ff = spawn('ffmpeg', ffArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+
+  let stderrTail = '';
+  ff.stderr.on('data', (d) => {
+    stderrTail = (stderrTail + d.toString()).slice(-400);
+  });
+
+  let clientAborted = false;
+  let headersSent = false;
+  let cleanedUp = false;
+  let ffClosed = false;
+  let ffExitCode = null;
+  let cacheFinished = !cacheStream;
+
+  const killTimer = setTimeout(() => {
+    try { ff.kill('SIGKILL'); } catch (_) {}
+  }, 10 * 60 * 1000);
+
+  const releaseLock = () => {
+    if (resolveCacheLock) {
+      const fn = resolveCacheLock;
+      resolveCacheLock = null;
+      activeTranscodes.delete(fileId);
+      fn();
+    }
+  };
+
+  const cleanupTmpFile = () => {
+    if (tmpPath) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch (_) {}
+    }
+  };
+
+  const tryCommitCache = () => {
+    if (!ffClosed || !cacheFinished) return;
+    clearTimeout(killTimer);
+    if (!clientAborted && ffExitCode === 0 && tmpPath && cacheBytesWritten > 1000 && fs.existsSync(tmpPath)) {
+      try {
+        if (!fs.existsSync(cachedMp3Path)) {
+          fs.renameSync(tmpPath, cachedMp3Path);
+          pruneAudioCacheDir();
+        } else {
+          cleanupTmpFile();
+        }
+      } catch (_) {
+        cleanupTmpFile();
+      }
+    } else {
+      cleanupTmpFile();
+    }
+    releaseLock();
+  };
+
+  const abortAll = (reason) => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimeout(killTimer);
+    try { driveRes?.data?.destroy(); } catch (_) {}
+    try { ff.kill('SIGKILL'); } catch (_) {}
+    if (cacheStream) {
+      try { cacheStream.destroy(); } catch (_) {}
+      cacheStream = null;
+      cacheFinished = true;
+    }
+    cleanupTmpFile();
+    releaseLock();
+    if (!res.headersSent && !clientAborted) {
+      res.status(500).json({
+        error: 'Không thể chuyển mã luồng âm thanh',
+        details: reason || stderrTail.trim(),
+      });
+    } else if (!res.writableEnded) {
+      try { res.end(); } catch (_) {}
+    }
+  };
+
+  // Detect true client disconnect in Node 16+ (never use req.on('close') on GET!)
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientAborted = true;
+      abortAll('client disconnected');
+    }
+  });
+
+  if (cacheStream) {
+    cacheStream.on('error', () => {
+      try { cacheStream?.destroy(); } catch (_) {}
+      cacheStream = null;
+      cacheFinished = true;
+      cleanupTmpFile();
+      releaseLock();
+    });
+    cacheStream.on('finish', () => {
+      cacheFinished = true;
+      tryCommitCache();
+    });
+  }
+
+  ff.stdin.on('error', () => {});
+  ff.on('error', (err) => abortAll(err.message));
+
+  if (driveRes) {
+    driveRes.data.on('error', (err) => {
+      if (!clientAborted) {
+        console.warn(`[GDriveStream] Drive source stream error during transcode ${fileId}:`, err.message);
+        abortAll(err.message);
+      }
+    });
+    driveRes.data.pipe(ff.stdin);
+  }
+
+  ff.stdout.on('data', (chunk) => {
+    if (clientAborted || cleanedUp) return;
+    if (!headersSent) {
+      headersSent = true;
+      res.writeHead(200, {
+        'Content-Type': 'audio/mpeg',
+        'Accept-Ranges': 'none',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'X-Accel-Buffering': 'no',
+      });
+    }
+    if (cacheStream && cacheBytesWritten <= MAX_CACHEABLE_SOURCE_BYTES) {
+      cacheBytesWritten += chunk.length;
+      cacheStream.write(chunk);
+    } else if (cacheStream && cacheBytesWritten > MAX_CACHEABLE_SOURCE_BYTES) {
+      // Output exceeded cacheable cap: abandon cache file but keep streaming live!
+      try { cacheStream.destroy(); } catch (_) {}
+      cacheStream = null;
+      cacheFinished = true;
+      cleanupTmpFile();
+      releaseLock();
+    }
+
+    const ok = res.write(chunk);
+    if (!ok) {
+      ff.stdout.pause();
+      res.once('drain', () => {
+        if (!clientAborted && !cleanedUp) ff.stdout.resume();
+      });
+    }
+  });
+
+  ff.stdout.on('end', () => {
+    if (cacheStream) {
+      cacheStream.end();
+    }
+    if (headersSent && !res.writableEnded) {
+      res.end();
+    }
+  });
+
+  ff.on('close', (code) => {
+    ffClosed = true;
+    ffExitCode = code;
+    if (!headersSent && !clientAborted) {
+      console.warn(`[GDriveStream] Live transcode failed before first byte for ${fileId} (code ${code}): ${stderrTail.trim()}`);
+      abortAll(`FFmpeg exited with code ${code}: ${stderrTail.trim()}`);
+      return;
+    }
+    if (headersSent && !res.writableEnded) {
+      res.end();
+    }
+    tryCommitCache();
+  });
 }
 
 function serveLocalFileRange(filePath, contentType, req, res) {
@@ -1090,7 +1651,9 @@ function serveLocalFileRange(filePath, contentType, req, res) {
       if (!res.headersSent) res.status(500).end();
       else res.end();
     });
-    req.on('close', () => fileStream.destroy());
+    res.on('close', () => {
+      if (!res.writableEnded) fileStream.destroy();
+    });
     fileStream.pipe(res);
   } else {
     res.writeHead(200, {
@@ -1099,12 +1662,15 @@ function serveLocalFileRange(filePath, contentType, req, res) {
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-cache',
     });
+    if (req.method === 'HEAD') return res.end();
     const fileStream = fs.createReadStream(filePath);
     fileStream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
       else res.end();
     });
-    req.on('close', () => fileStream.destroy());
+    res.on('close', () => {
+      if (!res.writableEnded) fileStream.destroy();
+    });
     fileStream.pipe(res);
   }
 }
@@ -1117,7 +1683,8 @@ async function streamVideo(fileId, req, res) {
     return res.status(403).json({ error: 'File không thuộc danh sách nguồn được phép truy cập' });
   }
 
-  let filename = req.params?.filename || req.query?.name || '';
+  const knownMeta = getKnownFileMeta(fileId);
+  let filename = req.query?.orig || knownMeta?.name || req.params?.filename || req.query?.name || '';
   if (!filename) {
     for (const entry of folderCache.values()) {
       if (entry?.data?.allAudios) {
@@ -1137,134 +1704,86 @@ async function streamVideo(fileId, req, res) {
     }
   }
 
-  const isFlac = filename.toLowerCase().endsWith('.flac');
+  const lowerName = (filename || '').toLowerCase();
+  const ua = String(req.headers['user-agent'] || '');
+  const range = req.headers.range;
+  const isAppleClient = /AppleCoreMedia|Darwin|CFNetwork|CoreMedia/i.test(ua);
+  const isAlwaysTranscode = ALWAYS_TRANSCODE_AUDIO_EXTS.some((ext) => lowerName.endsWith(ext));
+  const isM4a = lowerName.endsWith('.m4a');
   const cachedMp3Path = safeCachePath(AUDIO_CACHE_DIR, `${fileId}.mp3`);
 
-  // 1. If cached MP3 exists, serve directly with Range support (lossless 320k, instant playback)
-  if (isFlac && fs.existsSync(cachedMp3Path) && fs.statSync(cachedMp3Path).size > 1000) {
-    return serveLocalFileRange(cachedMp3Path, 'audio/mpeg', req, res);
-  }
+  // Determine whether this audio request should be transcoded to universal 320kbps MP3
+  let shouldTranscode = isAlwaysTranscode;
+  let useSeekableUrl = false;
 
-  // 2. If it's a FLAC file and not yet cached, transcode on the fly
-  if (isFlac) {
-    try {
-      if (!activeTranscodes.has(fileId)) {
-        const transcodePromise = (async () => {
-          const accessToken = await getValidAccessToken();
-          let targetUrl = '';
-          const requestHeaders = {
-            'User-Agent': 'Mozilla/5.0 (SmartTV; VolPiMedia/2.2.20)',
-          };
-          if (accessToken) {
-            targetUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`;
-            requestHeaders['Authorization'] = `Bearer ${accessToken}`;
-          } else {
-            targetUrl = `https://drive.usercontent.google.com/download?id=${fileId}&export=download&authuser=0&confirm=t`;
-          }
-
-          const driveRes = await axios.get(targetUrl, {
-            headers: requestHeaders,
-            responseType: 'stream',
-            timeout: 30000,
-            maxRedirects: 5,
-            validateStatus: (status) => status >= 200 && status < 400,
-          });
-
-          const tmpPath = safeCachePath(AUDIO_CACHE_DIR, `${fileId}.tmp.mp3`);
-          const fileStream = fs.createWriteStream(tmpPath);
-          const ff = spawn('ffmpeg', [
-            '-y',
-            '-f', 'flac',
-            '-i', 'pipe:0',
-            '-c:a', 'libmp3lame',
-            '-b:a', '320k',
-            '-f', 'mp3',
-            'pipe:1',
-          ], { stdio: ['pipe', 'pipe', 'ignore'] });
-
-          const killTimer = setTimeout(() => {
-            try { ff.kill('SIGKILL'); } catch (_) {}
-          }, 5 * 60 * 1000);
-
-          driveRes.data.pipe(ff.stdin);
-          ff.stdout.pipe(fileStream);
-
-          return new Promise((resolve, reject) => {
-            const cleanupTmp = () => {
-              clearTimeout(killTimer);
-              try {
-                if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-              } catch (_) {}
-            };
-            let settled = false;
-            const fail = (err) => {
-              if (settled) return;
-              settled = true;
-              try { driveRes.data.destroy(); } catch (_) {}
-              try { fileStream.destroy(); } catch (_) {}
-              try { ff.kill('SIGKILL'); } catch (_) {}
-              cleanupTmp();
-              reject(err);
-            };
-            fileStream.on('error', fail);
-            ff.stdin.on('error', () => {});
-            ff.on('error', fail);
-            driveRes.data.on('error', fail);
-            ff.on('close', (code) => {
-              clearTimeout(killTimer);
-              if (settled) return;
-              settled = true;
-              if (code === 0 && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 1000) {
-                try {
-                  fs.renameSync(tmpPath, cachedMp3Path);
-                  pruneAudioCacheDir();
-                  resolve(true);
-                } catch (renameErr) {
-                  cleanupTmp();
-                  reject(renameErr);
-                }
-              } else {
-                cleanupTmp();
-                reject(new Error(`FFmpeg exited with code ${code}`));
-              }
-            });
-          });
-        })();
-
-        activeTranscodes.set(fileId, transcodePromise);
-        transcodePromise.finally(() => {
-          activeTranscodes.delete(fileId);
-        });
-      }
-
-      await activeTranscodes.get(fileId);
-      if (fs.existsSync(cachedMp3Path)) {
-        return serveLocalFileRange(cachedMp3Path, 'audio/mpeg', req, res);
-      }
-    } catch (transcodeErr) {
-      console.warn(`[GDriveStream] Transcode failed for ${fileId}, falling back to direct stream:`, transcodeErr.message);
+  if (!shouldTranscode && isM4a && !isAppleClient) {
+    // On Android / ExoPlayer / generic players: check if .m4a uses ALAC (unsupported natively on Android)
+    if (fs.existsSync(cachedMp3Path) && fs.statSync(cachedMp3Path).size > 1000) {
+      return serveLocalFileRange(cachedMp3Path, 'audio/mpeg', req, res);
+    }
+    const accessToken = await getValidAccessToken();
+    const probe = await detectM4aCodec(fileId, accessToken, knownMeta?.size || 0);
+    if (probe.isAlac) {
+      shouldTranscode = true;
+      useSeekableUrl = !probe.fastStart;
     }
   }
 
-  const range = req.headers.range;
+  // 1. Cached MP3 fast path (instant HTTP 206 seeking on all devices)
+  if (shouldTranscode && fs.existsSync(cachedMp3Path) && fs.statSync(cachedMp3Path).size > 1000) {
+    return serveLocalFileRange(cachedMp3Path, 'audio/mpeg', req, res);
+  }
+
+  // 2. Uncached transcode path
+  if (shouldTranscode) {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Type': 'audio/mpeg',
+        'Accept-Ranges': 'none',
+        'Cache-Control': 'no-cache, no-store',
+      });
+      return res.end();
+    }
+    try {
+      // Apple AVPlayer (iOS / macOS) strictly probes Range: bytes=0-1 and requires HTTP 206 with exact length
+      if (isAppleClient) {
+        const ok = await ensureTranscodedCacheFile(fileId, cachedMp3Path, { useSeekableUrl });
+        if (ok) {
+          return serveLocalFileRange(cachedMp3Path, 'audio/mpeg', req, res);
+        }
+      } else {
+        // Android / Android TV (ExoPlayer) & progressive clients:
+        // Stream FFmpeg output live (~1.2–2.3s TTFB, never hits ExoPlayer's 8s read timeout!)
+        return await streamTranscodedLive(fileId, req, res, cachedMp3Path, {
+          useSeekableUrl,
+          knownSize: knownMeta?.size || 0,
+        });
+      }
+    } catch (transcodeErr) {
+      console.warn(`[GDriveStream] Transcode failed for ${fileId}:`, transcodeErr.message);
+      if (transcodeErr.message === 'EMPTY_FILE') {
+        if (!res.headersSent) {
+          return res.status(422).json({
+            error: 'File nhạc trên Google Drive bị rỗng (0 byte), không thể phát.',
+            code: 'EMPTY_FILE',
+          });
+        }
+        return;
+      }
+      if (res.headersSent) return;
+      // For formats that players can NEVER play natively (DSF/APE/WMA/ALAC on Android), return explicit error instead of broken raw bytes
+      if (!lowerName.endsWith('.flac') || isAppleClient) {
+        return res.status(500).json({
+          error: 'Không thể chuyển mã định dạng âm thanh này',
+          details: transcodeErr.message,
+        });
+      }
+    }
+  }
+
   const accessToken = await getValidAccessToken();
-
-  let targetUrl = '';
-  const requestHeaders = {
-    'User-Agent': 'Mozilla/5.0 (SmartTV; VolPiMedia/2.2.20)',
-  };
-
-  if (range) {
-    requestHeaders['Range'] = range;
-  }
-
-  if (accessToken) {
-    targetUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`;
-    requestHeaders['Authorization'] = `Bearer ${accessToken}`;
-  } else {
-    // Public download endpoint with virus-scan bypass confirm=t
-    targetUrl = `https://drive.usercontent.google.com/download?id=${fileId}&export=download&authuser=0&confirm=t`;
-  }
+  const extraHeaders = range ? { Range: range } : {};
+  const { targetUrl, headers: requestHeaders } = buildDriveDownloadRequest(fileId, accessToken, extraHeaders);
 
   try {
     const driveRes = await axios.get(targetUrl, {
@@ -1287,7 +1806,7 @@ async function streamVideo(fileId, req, res) {
       const isQuota =
         htmlBody.includes('Quota exceeded') ||
         htmlBody.includes('Too many users') ||
-        htmlBody.includes('can\'t view or download') ||
+        htmlBody.includes("can't view or download") ||
         htmlBody.includes('không thể xem hoặc tải xuống');
 
       console.warn(`[GDriveStream] File ${fileId} failed: Google Drive returned HTML (Quota exceeded: ${isQuota})`);
@@ -1303,12 +1822,24 @@ async function streamVideo(fileId, req, res) {
       return;
     }
 
+    if (driveRes.headers['content-length'] === '0') {
+      try { driveRes.data.destroy(); } catch (_) {}
+      if (!res.headersSent) {
+        return res.status(422).json({
+          error: 'File trên Google Drive bị rỗng (0 byte), không thể phát.',
+          code: 'EMPTY_FILE',
+        });
+      }
+      return;
+    }
+
     const status = driveRes.status === 206 || (range && driveRes.headers['content-range']) ? 206 : 200;
     const contentType = inferMimeType(filename, driveRes.headers['content-type']);
 
     const responseHeaders = {
       'Accept-Ranges': 'bytes',
       'Content-Type': contentType,
+      'X-Accel-Buffering': 'no',
     };
 
     if (driveRes.headers['content-range']) {
@@ -1325,19 +1856,24 @@ async function streamVideo(fileId, req, res) {
       console.error(`[GDriveStream] Stream error for file ${fileId}:`, err.message);
       if (!res.headersSent) {
         res.status(500).end();
+      } else if (!res.writableEnded) {
+        res.end();
       }
     });
 
-    req.on('close', () => {
-      if (driveRes.data && typeof driveRes.data.destroy === 'function') {
+    res.on('close', () => {
+      if (!res.writableEnded && driveRes.data && typeof driveRes.data.destroy === 'function') {
         driveRes.data.destroy();
       }
     });
   } catch (err) {
     console.error(`[GDriveStream] Error streaming file ${fileId}:`, err.message);
     if (!res.headersSent) {
-      res.status(err.response?.status || 500).json({
-        error: 'Không thể phát video từ Google Drive',
+      const errStatus = err.response?.status === 416 ? 422 : (err.response?.status || 500);
+      res.status(errStatus).json({
+        error: err.response?.status === 416
+          ? 'File trên Google Drive bị rỗng (0 byte) hoặc không hợp lệ'
+          : 'Không thể phát media từ Google Drive',
         details: err.message,
       });
     }
