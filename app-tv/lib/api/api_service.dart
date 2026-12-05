@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show HttpClient;
+import 'dart:io' show HttpClient, Platform;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:http/http.dart' as http;
@@ -899,21 +899,62 @@ class ApiService {
     return null;
   }
 
-  /// Get direct stream URL with Range (HTTP 206) proxy support
-  String getGDriveStreamUrl(String fileId, {String? fileName}) {
+  /// Get direct stream URL with Range (HTTP 206) proxy & Hi-Res Lossless / 320k Compat support
+  String getGDriveStreamUrl(String fileId, {String? fileName, String? audioQualityMode}) {
     if (fileName != null && fileName.trim().isNotEmpty) {
       final trimmed = fileName.trim();
       final safeName = Uri.encodeComponent(trimmed);
       final lower = trimmed.toLowerCase();
-      // For formats always transcoded to MP3 by server, expose .mp3 extension so Apple AVPlayer
-      // never rejects unknown extensions (like .dsf/.ape/.wma) prior to HTTP Content-Type inspection.
-      const transcodedExts = ['.dsf', '.dff', '.ape', '.wma', '.wv', '.aif', '.aiff'];
-      if (transcodedExts.any((ext) => lower.endsWith(ext))) {
-        return '$baseUrl/api/gdrive/stream/$fileId/$safeName.mp3?orig=$safeName';
+
+      if (audioQualityMode != null) {
+        final mode = audioQualityMode == 'compat' ? 'compat' : 'hires';
+        if (mode == 'compat') {
+          const compatTranscodeExts = [
+            '.flac', '.dsf', '.dff', '.m4a', '.alac', '.wav', '.ape', '.wv', '.wma', '.aif', '.aiff', '.ogg', '.opus',
+          ];
+          if (compatTranscodeExts.any((ext) => lower.endsWith(ext))) {
+            return '$baseUrl/api/gdrive/stream/$fileId/$safeName.mp3?orig=$safeName&mode=compat';
+          }
+          return '$baseUrl/api/gdrive/stream/$fileId/$safeName?mode=compat';
+        }
+
+        // Hi-Res Lossless mode: expose native target container extension for each platform
+        final isApple = !kIsWeb && (Platform.isIOS || Platform.isMacOS);
+        if (isApple) {
+          // Apple AVPlayer: FLAC/DSD/APE/WV -> Lossless ALAC (.m4a); M4A/WAV/AIFF -> direct bit-exact
+          const appleLosslessExts = ['.flac', '.dsf', '.dff', '.ape', '.wv', '.alac', '.wma', '.ogg', '.opus'];
+          if (appleLosslessExts.any((ext) => lower.endsWith(ext))) {
+            return '$baseUrl/api/gdrive/stream/$fileId/$safeName.m4a?orig=$safeName&mode=hires';
+          }
+          return '$baseUrl/api/gdrive/stream/$fileId/$safeName?mode=hires';
+        } else {
+          // Android / Android TV (ExoPlayer): FLAC/WAV -> direct bit-exact; DSD/APE/WV/AIFF/ALAC -> Lossless FLAC
+          const androidFlacExts = ['.dsf', '.dff', '.ape', '.wv', '.aif', '.aiff', '.alac'];
+          if (androidFlacExts.any((ext) => lower.endsWith(ext))) {
+            return '$baseUrl/api/gdrive/stream/$fileId/$safeName.flac?orig=$safeName&mode=hires';
+          }
+          return '$baseUrl/api/gdrive/stream/$fileId/$safeName?mode=hires';
+        }
       }
+
       return '$baseUrl/api/gdrive/stream/$fileId/$safeName';
     }
     return '$baseUrl/api/gdrive/stream/$fileId';
+  }
+
+  /// Fire-and-forget next-track server pre-warming for gapless Hi-Res lossless transitions
+  Future<void> prewarmGDriveAudio(String fileId, {String? fileName, String audioQualityMode = 'hires'}) async {
+    try {
+      final mode = audioQualityMode == 'compat' ? 'compat' : 'hires';
+      final platform = (!kIsWeb && (Platform.isIOS || Platform.isMacOS)) ? 'apple' : 'android';
+      final origPart = (fileName != null && fileName.trim().isNotEmpty)
+          ? '&orig=${Uri.encodeComponent(fileName.trim())}'
+          : '';
+      final url = '$baseUrl/api/gdrive/prewarm/$fileId?mode=$mode&platform=$platform$origPart';
+      await _client.post(Uri.parse(url)).timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // Non-critical optimization: ignore network timeouts silently
+    }
   }
 
   /// Get subtitle URL

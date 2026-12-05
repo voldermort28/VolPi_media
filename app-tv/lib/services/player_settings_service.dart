@@ -13,6 +13,7 @@ class PlayerSettingsService {
   bool _isMuted = false;
   double _preMuteVolume = 1.0;
   bool _useNetflixUI = true;
+  String _musicQualityMode = 'hires'; // 'hires' (Bit-Exact Lossless/Hi-Res) | 'compat' (320k MP3)
   bool _isInitialized = false;
   bool _hasUserModified = false;
   bool _dirty = false;
@@ -22,11 +23,14 @@ class PlayerSettingsService {
   Future<void> _writeQueue = Future.value();
 
   final ValueNotifier<bool> uiChangeNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<String> musicQualityNotifier = ValueNotifier<String>('hires');
 
   double get volume => _volume;
   bool get isMuted => _isMuted;
   double get preMuteVolume => _preMuteVolume;
   bool get useNetflixUI => _useNetflixUI;
+  String get musicQualityMode => _musicQualityMode;
+  bool get isHiResMusic => _musicQualityMode != 'compat';
 
   Future<String> _getDocsPath() async {
     if (_cachedDocsPath != null) return _cachedDocsPath!;
@@ -61,6 +65,11 @@ class PlayerSettingsService {
             }
             _useNetflixUI = true;
             uiChangeNotifier.value = _useNetflixUI;
+            if (data['musicQualityMode'] is String) {
+              final m = (data['musicQualityMode'] as String).toLowerCase();
+              _musicQualityMode = (m == 'compat') ? 'compat' : 'hires';
+              musicQualityNotifier.value = _musicQualityMode;
+            }
           }
         }
       }
@@ -76,6 +85,18 @@ class PlayerSettingsService {
     if (_useNetflixUI != value) {
       _useNetflixUI = value;
       uiChangeNotifier.value = value;
+      _dirty = true;
+      _scheduleWrite();
+    }
+  }
+
+  /// Cập nhật và lưu chế độ chất lượng nhạc ('hires' hoặc 'compat')
+  void setMusicQualityMode(String mode) {
+    final normalized = (mode == 'compat') ? 'compat' : 'hires';
+    if (_musicQualityMode != normalized) {
+      _hasUserModified = true;
+      _musicQualityMode = normalized;
+      musicQualityNotifier.value = normalized;
       _dirty = true;
       _scheduleWrite();
     }
@@ -126,6 +147,7 @@ class PlayerSettingsService {
         'isMuted': _isMuted,
         'preMuteVolume': _preMuteVolume,
         'useNetflixUI': _useNetflixUI,
+        'musicQualityMode': _musicQualityMode,
       };
       await tmpFile.writeAsString(jsonEncode(data), flush: true);
       await tmpFile.rename(file.path);

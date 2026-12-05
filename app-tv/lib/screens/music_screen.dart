@@ -8,6 +8,7 @@ import '../api/api_service.dart';
 import '../models/gdrive_model.dart';
 import '../services/audio_player_handler.dart';
 import '../services/gdrive_cache_manager.dart';
+import '../services/player_settings_service.dart';
 import '../widgets/tv_focusable_card.dart';
 import '../widgets/music_player_bottom_sheet.dart';
 import '../player/video_player_screen.dart';
@@ -55,8 +56,10 @@ class MusicScreenState extends State<MusicScreen> {
   StreamSubscription<MediaItem?>? _mediaItemSub;
   StreamSubscription<PlaybackState>? _playbackStateSub;
   String? _currentAudioMediaId;
+  String? _currentAudioFileId;
   bool _isAudioPlaying = false;
   bool _isAudioBuffering = false;
+  String _musicQualityMode = PlayerSettingsService.instance.musicQualityMode;
 
   FocusNode get firstCardFocusNode => _firstCardFocusNode;
 
@@ -73,6 +76,7 @@ class MusicScreenState extends State<MusicScreen> {
 
     final handler = VolPiAudioHandler.instance;
     _currentAudioMediaId = handler.mediaItem.value?.id;
+    _currentAudioFileId = handler.mediaItem.value?.extras?['fileId'] as String?;
     final initialState = handler.playbackState.value;
     _isAudioPlaying = initialState.playing;
     _isAudioBuffering = initialState.processingState == AudioProcessingState.buffering ||
@@ -80,9 +84,11 @@ class MusicScreenState extends State<MusicScreen> {
 
     _mediaItemSub = handler.mediaItem.listen((item) {
       final nextId = item?.id;
-      if (mounted && nextId != _currentAudioMediaId) {
+      final nextFileId = item?.extras?['fileId'] as String?;
+      if (mounted && (nextId != _currentAudioMediaId || nextFileId != _currentAudioFileId)) {
         setState(() {
           _currentAudioMediaId = nextId;
+          _currentAudioFileId = nextFileId;
         });
       }
     });
@@ -100,8 +106,62 @@ class MusicScreenState extends State<MusicScreen> {
     });
 
     handler.lastErrorNotifier.addListener(_onAudioError);
+    PlayerSettingsService.instance.musicQualityNotifier.addListener(_onQualityModeChanged);
+    handler.onPrewarmNext = (nextItem) {
+      final nextFileId = nextItem.extras?['fileId'] as String?;
+      final nextFileName = nextItem.extras?['fileName'] as String? ?? nextItem.title;
+      if (nextFileId != null && nextFileId.isNotEmpty) {
+        widget.apiService.prewarmGDriveAudio(
+          nextFileId,
+          fileName: nextFileName,
+          audioQualityMode: PlayerSettingsService.instance.musicQualityMode,
+        );
+      }
+    };
 
     _loadSources();
+  }
+
+  void _onQualityModeChanged() {
+    final nextMode = PlayerSettingsService.instance.musicQualityMode;
+    if (mounted && nextMode != _musicQualityMode) {
+      setState(() {
+        _musicQualityMode = nextMode;
+      });
+    }
+  }
+
+  void _toggleMusicQualityMode() {
+    final nextMode = _musicQualityMode == 'compat' ? 'hires' : 'compat';
+    PlayerSettingsService.instance.setMusicQualityMode(nextMode);
+    if (mounted) {
+      setState(() => _musicQualityMode = nextMode);
+      final label = nextMode == 'hires'
+          ? 'Đã bật chế độ Hi-Res Lossless (FLAC / ALAC / DSD 24-bit)'
+          : 'Đã chuyển chế độ Tiêu chuẩn 320k (nhẹ mạng, chống giật)';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+            backgroundColor: nextMode == 'hires' ? const Color(0xFFB45309) : const Color(0xFF0369A1),
+            duration: const Duration(seconds: 3),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    }
+
+    // Nếu đang phát nhạc từ thư mục hiện tại, áp dụng chế độ chất lượng mới ngay cho danh sách phát
+    final playingFileId = _currentAudioFileId;
+    if (playingFileId != null && _tracks.isNotEmpty) {
+      final currentTrack = _tracks.cast<GDriveItemModel?>().firstWhere(
+            (t) => t?.id == playingFileId,
+            orElse: () => null,
+          );
+      if (currentTrack != null) {
+        _playTrack(currentTrack, _tracks);
+      }
+    }
   }
 
   void _onAudioError() {
@@ -128,6 +188,7 @@ class MusicScreenState extends State<MusicScreen> {
   @override
   void dispose() {
     VolPiAudioHandler.instance.lastErrorNotifier.removeListener(_onAudioError);
+    PlayerSettingsService.instance.musicQualityNotifier.removeListener(_onQualityModeChanged);
     _mediaItemSub?.cancel();
     _playbackStateSub?.cancel();
     _firstCardFocusNode.dispose();
@@ -327,16 +388,28 @@ class MusicScreenState extends State<MusicScreen> {
     if (targetIndex == -1) return;
 
     final currentAlbum = _breadcrumbs.isNotEmpty ? _breadcrumbs.last['name'] ?? 'Album' : 'Album';
+    final qualityMode = PlayerSettingsService.instance.musicQualityMode;
 
-    // Tạo danh sách MediaItem cho toàn bộ trackList này
+    // Tạo danh sách MediaItem cho toàn bộ trackList này theo chế độ Hi-Res Lossless / 320k
     final mediaItems = trackList.map((t) {
-      final streamUrl = widget.apiService.getGDriveStreamUrl(t.id, fileName: t.name);
+      final streamUrl = widget.apiService.getGDriveStreamUrl(
+        t.id,
+        fileName: t.name,
+        audioQualityMode: qualityMode,
+      );
       return MediaItem(
         id: streamUrl,
         title: t.name,
         album: currentAlbum,
         artist: t.folderName ?? _selectedSource?.name ?? 'VolPi Music',
         artUri: (t.thumbnailUrl != null && t.thumbnailUrl!.isNotEmpty) ? Uri.tryParse(t.thumbnailUrl!) : null,
+        extras: <String, dynamic>{
+          'fileId': t.id,
+          'fileName': t.name,
+          'size': t.size,
+          'folderPath': t.folderPath ?? '',
+          'qualityMode': qualityMode,
+        },
       );
     }).toList();
 
@@ -674,6 +747,44 @@ class MusicScreenState extends State<MusicScreen> {
             ),
           );
 
+    final bool isHiResMode = _musicQualityMode != 'compat';
+    final qualityToggleButton = TvFocusableCard(
+      onTap: _toggleMusicQualityMode,
+      borderRadius: BorderRadius.circular(10),
+      focusBorderColor: isHiResMode ? const Color(0xFFF59E0B) : const Color(0xFF38BDF8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: isHiResMode ? const Color(0xFFF59E0B).withOpacity(0.16) : const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isHiResMode ? const Color(0xFFF59E0B).withOpacity(0.75) : const Color(0xFF38BDF8).withOpacity(0.5),
+            width: 1.2,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isHiResMode ? Icons.high_quality_rounded : Icons.speed_rounded,
+              size: 16,
+              color: isHiResMode ? const Color(0xFFFBBF24) : const Color(0xFF38BDF8),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              isHiResMode ? 'HI-RES' : '320K',
+              style: TextStyle(
+                color: isHiResMode ? const Color(0xFFFDE68A) : const Color(0xFF7DD3FC),
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.4,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
     final refreshButton = TvFocusableCard(
       onTap: () {
         if (_breadcrumbs.isNotEmpty) {
@@ -707,6 +818,10 @@ class MusicScreenState extends State<MusicScreen> {
                       segmented,
                       const SizedBox(width: 8),
                       sourceButton,
+                      if (_mediaSubTab == 0) ...[
+                        const SizedBox(width: 8),
+                        qualityToggleButton,
+                      ],
                     ],
                   ),
                 ),
@@ -725,6 +840,10 @@ class MusicScreenState extends State<MusicScreen> {
                 segmented,
                 const SizedBox(width: 12),
                 sourceButton,
+                if (_mediaSubTab == 0) ...[
+                  const SizedBox(width: 8),
+                  qualityToggleButton,
+                ],
                 const SizedBox(width: 10),
                 Expanded(child: searchBox),
                 const SizedBox(width: 8),
@@ -1283,6 +1402,22 @@ class MusicScreenState extends State<MusicScreen> {
     return 'AUDIO';
   }
 
+  bool _isHiResTrack(GDriveItemModel track, String ext) {
+    if (ext == 'DSF' || ext == 'DFF') return true;
+    final haystack = '${track.name} ${track.folderPath ?? ''} ${track.folderName ?? ''}'.toLowerCase();
+    if (haystack.contains('hi-res') ||
+        haystack.contains('hires') ||
+        haystack.contains('24bit') ||
+        haystack.contains('24-bit') ||
+        haystack.contains('96khz') ||
+        haystack.contains('192khz') ||
+        haystack.contains('mqa') ||
+        haystack.contains('dsd')) {
+      return true;
+    }
+    return false;
+  }
+
   Widget _buildTrackListItem(
     GDriveItemModel track,
     int index,
@@ -1291,9 +1426,16 @@ class MusicScreenState extends State<MusicScreen> {
   }) {
     final name = track.name;
     final ext = _parseAudioExt(name);
-    final streamUrl = widget.apiService.getGDriveStreamUrl(track.id, fileName: track.name);
+    final isHiRes = _isHiResTrack(track, ext);
+    final isLossless = ext == 'FLAC' || ext == 'WAV' || ext == 'ALAC' || ext == 'AIFF' || ext == 'APE' || ext == 'WV' || (ext == 'M4A' && track.size > 15 * 1024 * 1024);
+    final streamUrl = widget.apiService.getGDriveStreamUrl(
+      track.id,
+      fileName: track.name,
+      audioQualityMode: _musicQualityMode,
+    );
     final handler = VolPiAudioHandler.instance;
-    final bool isCurrent = _currentAudioMediaId != null && _currentAudioMediaId == streamUrl;
+    final bool isCurrent = (_currentAudioFileId != null && _currentAudioFileId == track.id) ||
+        (_currentAudioMediaId != null && _currentAudioMediaId == streamUrl);
     final bool isPlaying = isCurrent && _isAudioPlaying;
     final bool isBuffering = isCurrent && _isAudioBuffering;
 
@@ -1383,19 +1525,22 @@ class MusicScreenState extends State<MusicScreen> {
                         ),
                         const SizedBox(width: 8),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                           decoration: BoxDecoration(
-                            color: (ext == 'FLAC' || ext == 'DSF' || ext == 'DFF')
-                                ? const Color(0xFF0284C7).withOpacity(0.2)
-                                : Colors.white10,
+                            color: isHiRes
+                                ? const Color(0xFFF59E0B).withOpacity(0.2)
+                                : (isLossless ? const Color(0xFF0284C7).withOpacity(0.2) : Colors.white10),
                             borderRadius: BorderRadius.circular(3),
+                            border: isHiRes
+                                ? Border.all(color: const Color(0xFFF59E0B).withOpacity(0.55), width: 0.7)
+                                : null,
                           ),
                           child: Text(
-                            ext,
+                            isHiRes ? 'HI-RES • $ext' : (isLossless && ext == 'M4A' ? 'ALAC' : ext),
                             style: TextStyle(
-                              color: (ext == 'FLAC' || ext == 'DSF' || ext == 'DFF')
-                                  ? const Color(0xFF38BDF8)
-                                  : Colors.white60,
+                              color: isHiRes
+                                  ? const Color(0xFFFBBF24)
+                                  : (isLossless ? const Color(0xFF38BDF8) : Colors.white60),
                               fontSize: 9,
                               fontWeight: FontWeight.bold,
                             ),

@@ -54,11 +54,30 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   final ValueNotifier<bool> shuffleEnabledNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> repeatOneNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<String?> lastErrorNotifier = ValueNotifier<String?>(null);
+  final ValueNotifier<bool> isFallbackCompatNotifier = ValueNotifier<bool>(false);
+  void Function(MediaItem nextItem)? onPrewarmNext;
+  Timer? _prewarmTimer;
   final Random _rng = Random();
 
   AudioPlayer get _player {
     if (_playerInstance == null) {
-      final p = AudioPlayer();
+      final p = AudioPlayer(
+        audioLoadConfiguration: AudioLoadConfiguration(
+          androidLoadControl: AndroidLoadControl(
+            // Hi-Res Lossless buffer tuning: smooth 24-bit/96kHz FLAC without OOM on 1-2GB RAM TV boxes
+            minBufferDuration: const Duration(seconds: 20),
+            maxBufferDuration: const Duration(seconds: 45),
+            bufferForPlaybackDuration: const Duration(milliseconds: 1500),
+            bufferForPlaybackAfterRebufferDuration: const Duration(seconds: 3),
+            targetBufferBytes: 16 * 1024 * 1024,
+            prioritizeTimeOverSizeThresholds: false,
+          ),
+          darwinLoadControl: DarwinLoadControl(
+            automaticallyWaitsToMinimizeStalling: true,
+            preferredForwardBufferDuration: const Duration(seconds: 25),
+          ),
+        ),
+      );
       _playerInstance = p;
       _initStreams(p);
     }
@@ -226,12 +245,47 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     lastErrorNotifier.value = friendly;
   }
 
+  String? _buildCompatFallbackUrl(String originalUrl) {
+    if (!originalUrl.contains('/api/gdrive/stream/') || originalUrl.contains('mode=compat')) {
+      return null;
+    }
+    final uri = Uri.tryParse(originalUrl);
+    if (uri == null) return null;
+    final params = Map<String, String>.from(uri.queryParameters);
+    params['mode'] = 'compat';
+    final segs = List<String>.from(uri.pathSegments);
+    if (segs.length >= 5) {
+      final last = segs.last;
+      if (!last.toLowerCase().endsWith('.mp3')) {
+        params.putIfAbsent('orig', () => last);
+        segs[segs.length - 1] = '$last.mp3';
+      }
+    }
+    return uri.replace(pathSegments: segs, queryParameters: params).toString();
+  }
+
+  void _schedulePrewarmNext(int gen) {
+    _prewarmTimer?.cancel();
+    if (onPrewarmNext == null) return;
+    final list = queue.value;
+    if (list.length <= 1) return;
+    final nextIdx = _currentIndex + 1;
+    if (nextIdx < 0 || nextIdx >= list.length) return;
+    final nextItem = list[nextIdx];
+    _prewarmTimer = Timer(const Duration(seconds: 3), () {
+      if (gen != _loadGeneration) return;
+      onPrewarmNext?.call(nextItem);
+    });
+  }
+
   Future<void> _playCurrent() async {
     if (_currentIndex < 0 || _currentIndex >= queue.value.length) return;
     final int gen = ++_loadGeneration;
+    _prewarmTimer?.cancel();
     _handledCompletionForCurrentLoad = false;
     _lastReportedBuffered = Duration.zero;
     lastErrorNotifier.value = null;
+    isFallbackCompatNotifier.value = false;
     final item = queue.value[_currentIndex];
     mediaItem.add(item);
 
@@ -256,8 +310,41 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       );
       if (gen != _loadGeneration) return;
       unawaited(_player.play().catchError((_) {}));
+      _schedulePrewarmNext(gen);
     } catch (e) {
-      debugPrint('[VolPiAudioHandler] Error loading track: $e');
+      debugPrint('[VolPiAudioHandler] Error loading Hi-Res track: $e');
+      if (gen != _loadGeneration) return;
+
+      // Auto-fallback to universal 320k MP3 stream if device codec fails on a Hi-Res file
+      final errLower = e.toString().toLowerCase();
+      final isHardError = errLower.contains('422') ||
+          errLower.contains('416') ||
+          errLower.contains('403') ||
+          errLower.contains('404') ||
+          errLower.contains('empty_file');
+      final fallbackUrl = isHardError ? null : _buildCompatFallbackUrl(item.id);
+
+      if (fallbackUrl != null) {
+        try {
+          debugPrint('[VolPiAudioHandler] Auto-fallback to 320k compat: $fallbackUrl');
+          await _player.stop();
+          if (gen != _loadGeneration) return;
+          await _player.setAudioSource(
+            AudioSource.uri(
+              Uri.parse(fallbackUrl),
+              tag: item,
+            ),
+          );
+          if (gen != _loadGeneration) return;
+          isFallbackCompatNotifier.value = true;
+          unawaited(_player.play().catchError((_) {}));
+          _schedulePrewarmNext(gen);
+          return;
+        } catch (fallbackErr) {
+          debugPrint('[VolPiAudioHandler] Fallback compat also failed: $fallbackErr');
+        }
+      }
+
       if (gen == _loadGeneration) {
         _reportError(e, item.title);
         playbackState.add(
@@ -332,6 +419,8 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   /// Dừng hẳn nhạc, ẩn MiniPlayer và giải phóng hoàn toàn native ExoPlayer khỏi RAM Android TV
   Future<void> stopAndClear() async {
     _loadGeneration++;
+    _prewarmTimer?.cancel();
+    isFallbackCompatNotifier.value = false;
     _cancelPlayerSubs();
     final old = _playerInstance;
     _playerInstance = null;
@@ -358,6 +447,7 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
 
   void dispose() {
     _loadGeneration++;
+    _prewarmTimer?.cancel();
     _cancelPlayerSubs();
     final old = _playerInstance;
     _playerInstance = null;
@@ -365,5 +455,6 @@ class VolPiAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     shuffleEnabledNotifier.dispose();
     repeatOneNotifier.dispose();
     lastErrorNotifier.dispose();
+    isFallbackCompatNotifier.dispose();
   }
 }

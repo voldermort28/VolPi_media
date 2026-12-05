@@ -889,6 +889,15 @@ app.get(["/api/gdrive/stream/:fileId", "/api/gdrive/stream/:fileId/:filename"], 
   Promise.resolve(gdriveService.streamVideo(req.params.fileId, req, res)).catch(next);
 });
 
+app.post("/api/gdrive/prewarm/:fileId", async (req, res) => {
+  try {
+    const result = await gdriveService.prewarmAudio(req.params.fileId, req);
+    res.status(result.status === "warming" ? 202 : 200).json(result);
+  } catch (err) {
+    res.status(500).json({ status: "error", error: err.message });
+  }
+});
+
 app.get("/api/gdrive/subtitle/:fileId", (req, res, next) => {
   Promise.resolve(gdriveService.streamSubtitle(req.params.fileId, res)).catch(next);
 });

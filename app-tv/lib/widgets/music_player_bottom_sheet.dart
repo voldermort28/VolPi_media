@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../services/audio_player_handler.dart';
+import '../services/player_settings_service.dart';
 import 'tv_focusable_card.dart';
 
 class MusicPlayerBottomSheet extends StatefulWidget {
@@ -496,17 +497,44 @@ class _MusicPlayerBottomSheetState extends State<MusicPlayerBottomSheet> with Si
     final isBuffering = state?.processingState == AudioProcessingState.buffering ||
         state?.processingState == AudioProcessingState.loading;
 
-    final Widget qualityBadge = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0284C7).withOpacity(0.2),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: const Color(0xFF38BDF8).withOpacity(0.4)),
-      ),
-      child: Text(
-        ext == 'FLAC' ? '✨ FLAC LOSSLESS' : '🎵 $ext HIGH QUALITY',
-        style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5),
-      ),
+    final Widget qualityBadge = ValueListenableBuilder<bool>(
+      valueListenable: handler.isFallbackCompatNotifier,
+      builder: (_, isFallback, __) {
+        return ValueListenableBuilder<String>(
+          valueListenable: PlayerSettingsService.instance.musicQualityNotifier,
+          builder: (_, mode, __) {
+            final bool isCompat = isFallback || mode == 'compat';
+            final bool isDsd = ext == 'DSF' || ext == 'DFF';
+            final bool isLossless = ext == 'FLAC' || ext == 'WAV' || ext == 'ALAC' || ext == 'AIFF' || ext == 'M4A' || isDsd;
+            final Color badgeColor = isCompat
+                ? const Color(0xFF38BDF8)
+                : (isDsd ? const Color(0xFFFBBF24) : (isLossless ? const Color(0xFF38BDF8) : Colors.white70));
+            final String badgeText = isFallback
+                ? '⚡ 320K AUTO FALLBACK ($ext)'
+                : (mode == 'compat'
+                    ? '🎵 320K TIÊU CHUẨN ($ext)'
+                    : (isDsd
+                        ? '✨ HI-RES DSD → 24-BIT / 88.2kHz LOSSLESS'
+                        : (ext == 'FLAC'
+                            ? '✨ FLAC HI-RES LOSSLESS'
+                            : (ext == 'M4A' || ext == 'ALAC'
+                                ? '✨ ALAC LOSSLESS'
+                                : (ext == 'WAV' ? '✨ WAV PCM LOSSLESS' : '🎵 $ext HIGH QUALITY')))));
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: badgeColor.withOpacity(0.16),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: badgeColor.withOpacity(0.45)),
+              ),
+              child: Text(
+                badgeText,
+                style: TextStyle(color: badgeColor, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+              ),
+            );
+          },
+        );
+      },
     );
 
     // Giao diện 2 cột ngang cho Android TV (960x540dp) / màn hình thấp để không bao giờ bị tràn dọc

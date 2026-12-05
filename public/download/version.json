@@ -1,10 +1,10 @@
 {
-  "version": "2.2.62",
-  "build": 128,
-  "tag_name": "v2.2.62",
-  "changelog": "• VolPi Media v2.2.62 (Sửa Toàn Diện Lỗi Nghe Nhạc Google Drive):\n- Sửa lỗi FFmpeg tạo header ID3 bị hỏng (size=0) khiến phần lớn file FLAC có ảnh bìa không phát được trên Android/Android TV.\n- Chuyển mã & phát trực tiếp thời gian thực (~1–2 giây bắt đầu phát) thay vì chờ convert xong cả bài, khắc phục dứt điểm lỗi timeout 8 giây với các bài FLAC/Hi-Res dung lượng lớn.\n- Hỗ trợ phát định dạng Sony Hi-Res DSD (.dsf/.dff) và nhạc Apple Lossless (.m4a ALAC) trên Android/Android TV.\n- Mở rộng allowlist thư mục con sâu (hết lỗi 403 khi mở album lồng nhiều tầng như Bức Tường, The Piano, Ca Sĩ Mặt Nạ).\n- Lọc bỏ file playlist (.m3u), lời bài hát (.lrc) và file 0 byte rỗng; hiển thị thông báo lỗi rõ ràng khi phát nhạc.",
+  "version": "2.2.63",
+  "build": 129,
+  "tag_name": "v2.2.63",
+  "changelog": "• VolPi Media v2.2.63 (Tối Ưu Chuyên Sâu Nghe Nhạc Hi-Res & Lossless):\n- Phát nguyên bản Bit-Exact (HTTP 206 Range, 0% CPU server, tua tức thì kể cả album 500MB+) cho FLAC/WAV trên Android/Android TV và ALAC/WAV/AIFF trên iOS/macOS.\n- Nâng cấp bộ chuyển mã Lossless chuyên biệt: ALAC → FLAC nguyên bản (Android), FLAC → ALAC .m4a nguyên bản (iOS/macOS), và Sony DSD (.dsf/.dff) → Hi-Res 24-bit/88.2kHz bằng bộ lọc SoXR độ chính xác cao.\n- Tinh chỉnh bộ đệm ExoPlayer & AVPlayer cho bitrate Hi-Res, tự động dự phòng sang 320k nếu thiết bị đời cũ không giải mã được codec, tự động pre-warm bài tiếp theo giúp chuyển bài gần như tức thì.\n- Chống rớt luồng khi tạm dừng lâu & tự làm mới OAuth token khi gặp lỗi 401; thêm nút chuyển nhanh chế độ HI-RES ↔ 320K và nhãn nhận diện chất lượng Hi-Res/Lossless.",
   "apkUrl": "https://stremio.laboon.vn/download/VolPi-Media-AndroidTV.apk",
   "ipaUrl": "https://stremio.laboon.vn/download/VolPi-Media-iOS.ipa",
   "macosUrl": "https://stremio.laboon.vn/download/VolPi-Media-macOS.zip",
-  "published_at": "2026-12-05T17:18:00Z"
+  "published_at": "2026-12-05T17:35:00Z"
 }
